@@ -4,6 +4,13 @@ MCP **local** em Python que permite ao ChatGPT controlar sessões **Claude Code*
 
 **Estado:** protótipo testável. O adaptador Herdr usa a CLI oficial, não a Socket API. Os testes automatizados usam uma simulação da CLI; **não** validam a execução real no Windows, no Herdr, em Claude/Codex nem no ChatGPT.
 
+
+## Painel local (TUI)
+
+Após atualizar a branch `dev`, execute `python -m pip install -e .` no ambiente virtual. Abra `herdr-bridge` ou `python -m herdr_bridge.tui`. O painel permite cadastrar worktrees registrados no Git, escolher o perfil Claude já autenticado, iniciar e autorizar sessões, acompanhar ou abrir o terminal via `hc attach`, e rodar diagnóstico. Use Ctrl+\ para voltar do terminal ao painel. O painel grava `config.json` localmente e as chamadas MCP recarregam esse arquivo. Não é necessário editar JSON manualmente.
+
+O perfil por projeto é salvo em `projects.<nome>.agent_commands.claude`. No Windows o launcher define `CLAUDE_CONFIG_DIR` apenas no PowerShell filho; se o Herdr não confirmar o agente, o MCP continua impedindo envio. A TUI permite interação humana direta no terminal, mas não contorna a autorização remota. Perfis, caminhos e credenciais reais não são versionados. A criação do túnel OpenAI continua sendo uma etapa separada. TUI e integração real ainda precisam de teste no Windows.
+
 ## Capacidades (8 ferramentas)
 
 | MCP tool | Efeito |

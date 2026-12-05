@@ -183,7 +183,15 @@ class Bridge:
             agents = spec.get("agents", ["claude", "codex"])
             if not isinstance(agents, list) or not agents or any(a not in ("claude", "codex") for a in agents):
                 raise BridgeError(f"Agentes invalidos no projeto {name}.")
-            self.projects[name] = {"path": root, "agents": agents}
+            overrides = spec.get("agent_commands", {})
+            if not isinstance(overrides, dict):
+                raise BridgeError(f"agent_commands invalido no projeto {name}.")
+            for agent, argv in overrides.items():
+                if agent not in agents or not isinstance(argv, list) or not argv or any(
+                    not isinstance(x, str) or not x for x in argv
+                ):
+                    raise BridgeError(f"Comando de agente invalido no projeto {name}: {agent}.")
+            self.projects[name] = {"path": root, "agents": agents, "commands": overrides}
         self.attached = config.get("attached_sessions", {})
         if not isinstance(self.attached, dict):
             raise BridgeError("attached_sessions deve ser objeto.")
@@ -355,7 +363,7 @@ class Bridge:
             "--cwd", str(root),
             "--label", "agent_bridge=yes", "--label", f"project={project}",
             "--label", f"agent={agent}",
-            *self.commands[agent],
+            *self.projects[project]["commands"].get(agent, self.commands[agent]),
         )
         result = _parse_json(self._call(*params, timeout=40), "run")
         # Do not claim it is ready: reported identity may take time to appear.

@@ -1,0 +1,330 @@
+"""Local interactive administration. No new remote MCP permissions."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from prompt_toolkit.shortcuts import (
+    input_dialog, message_dialog, radiolist_dialog, yes_no_dialog,
+)
+
+from .core import Bridge, BridgeError, _path_is_allowed, run_hc
+
+
+TITLE = "Herdr Agent Bridge"
+CONFIG = Path(os.environ.get(
+    "HERDR_BRIDGE_CONFIG", str(Path(__file__).resolve().parents[1] / "config.json")
+))
+
+
+def choose(title, options, text="Selecione uma opção"):
+    if not options:
+        notice("Nenhum item disponível.")
+        return None
+    return radiolist_dialog(title=title, text=text, values=options).run()
+
+
+def ask(title, text, default=""):
+    return input_dialog(title=title, text=text, default=default).run()
+
+
+def notice(text, title=TITLE):
+    message_dialog(title=title, text=str(text)).run()
+
+
+def confirm(text):
+    return yes_no_dialog(title=TITLE, text=text).run() is True
+
+
+def load_config(path):
+    if not path.exists():
+        return {
+            "hc_executable": "hc", "projects": {}, "attached_sessions": {},
+            "agent_commands": {"claude": ["claude"], "codex": ["codex"]},
+            "allow_launch": True, "allow_send": True, "allow_interrupt": False,
+        }
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("projects"), dict):
+        raise BridgeError("config.json inválido. Nenhuma alteração realizada.")
+    return cfg
+
+
+def save_config(path, cfg):
+    """Validate before replacing; never save an incomplete or invalid config."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(cfg, out, ensure_ascii=False, indent=2)
+            out.write("\n")
+        Bridge(Path(temp))
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def worktrees(path):
+    """Git supplies actual registered worktree paths; no recursive directory scan."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True, check=False, timeout=10, shell=False,
+        )
+    except FileNotFoundError:
+        return []
+    if proc.returncode:
+        return []
+    rows, current = [], None
+    for field in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+        if field.startswith("worktree "):
+            if current:
+                rows.append(current)
+            current = {"path": field[9:], "branch": "detached"}
+        elif current and field.startswith("branch "):
+            current["branch"] = field[7:].removeprefix("refs/heads/")
+        elif current and field in ("bare",) or current and field.startswith("prunable"):
+            current["skip"] = True
+        elif not field and current:
+            rows.append(current)
+            current = None
+    if current:
+        rows.append(current)
+    return [r for r in rows if not r.get("skip") and Path(r["path"]).is_dir()]
+
+
+def claude_command(profile):
+    """A per-process launcher, without exporting credentials or changing the Core."""
+    if not profile:
+        return ["claude"]
+    folder = Path(os.path.expandvars(os.path.expanduser(profile))).resolve()
+    if not folder.is_dir():
+        raise BridgeError("Diretório do perfil Claude não encontrado.")
+    if os.name != "nt":
+        return ["env", f"CLAUDE_CONFIG_DIR={folder}", "claude"]
+    literal = str(folder).replace("'", "''")
+    return ["powershell.exe", "-NoLogo", "-NoProfile", "-Command",
+            f"$env:CLAUDE_CONFIG_DIR = '{literal}'; & claude; exit $LASTEXITCODE"]
+
+
+def pick_project(cfg):
+    return choose("Projetos autorizados", [
+        (name, f"{name} | {spec['path']}")
+        for name, spec in cfg["projects"].items()
+    ])
+
+
+def pick_agent(spec):
+    return choose("Agente", [(a, a) for a in spec.get("agents", ["claude", "codex"])])
+
+
+def add_project(path, cfg):
+    raw = ask("Novo projeto / worktree", "Caminho de um repositório ou worktree:")
+    if not raw:
+        return
+    root = Path(os.path.expandvars(os.path.expanduser(raw.strip().strip('"')))).resolve()
+    if not root.is_dir():
+        raise BridgeError("Pasta não encontrada.")
+    found = worktrees(root)
+    if found:
+        selected = choose("Worktrees registrados no Git", [
+            (r["path"], f"{r['branch']} | {r['path']}") for r in found
+        ], "Escolha o worktree que deseja autorizar.")
+        if not selected:
+            return
+        root = Path(selected).resolve()
+    elif not confirm(f"Git não retornou worktrees. Autorizar exatamente esta pasta?\n{root}"):
+        return
+    default = re.sub(r"[^a-z0-9_-]", "-", root.name.lower())[:32]
+    if not default or not default[0].isalpha():
+        default = ("projeto-" + default)[:32]
+    name = ask("Identificador", "Nome curto do projeto (a-z, 0-9, -, _):", default)
+    if not name:
+        return
+    if name in cfg["projects"]:
+        raise BridgeError("Nome já cadastrado. Use outro identificador.")
+    agents = choose("Agentes permitidos", [
+        (["claude"], "Claude Code"), (["codex"], "Codex"),
+        (["claude", "codex"], "Claude Code e Codex"),
+    ])
+    if not agents:
+        return
+    spec = {"path": str(root), "agents": agents}
+    if "claude" in agents:
+        profile = ask("Conta Claude", "Diretório de configuração da conta já autenticada.\n"
+                      "Vazio = ~/.claude. Exemplo: ~/.claude-hv")
+        if profile is None:
+            return
+        spec["agent_commands"] = {"claude": claude_command(profile.strip())}
+    if confirm(f"Autorizar {name} para {', '.join(agents)}?\n{root}"):
+        cfg["projects"][name] = spec
+        save_config(path, cfg)
+        notice("Projeto autorizado. A alteração vale para as próximas chamadas MCP.")
+
+
+def configure_profile(path, cfg):
+    project = pick_project(cfg)
+    if not project:
+        return
+    spec = cfg["projects"][project]
+    if "claude" not in spec.get("agents", ["claude", "codex"]):
+        raise BridgeError("Claude não está autorizado neste projeto.")
+    profile = ask("Conta Claude", "Diretório da conta autenticada (ex.: ~/.claude-hv).\n"
+                  "Vazio = comando Claude padrão.")
+    if profile is None:
+        return
+    spec.setdefault("agent_commands", {})["claude"] = claude_command(profile.strip())
+    save_config(path, cfg)
+    notice("Perfil salvo para novas sessões deste projeto.\n"
+           "Sessões abertas não mudam de conta.")
+
+
+def start_agent(path, cfg):
+    project = pick_project(cfg)
+    if not project:
+        return
+    agent = pick_agent(cfg["projects"][project])
+    if not agent:
+        return
+    if confirm(f"Iniciar {agent} em {project}?"):
+        result = Bridge(path).start_agent(project, agent)
+        notice(f"Solicitação de início aceita: {result['name']}\n"
+               "Abra Sessões para confirmar o estado e acessar o terminal.")
+
+
+def authorize_existing(path, cfg):
+    project = pick_project(cfg)
+    if not project:
+        return
+    bridge = Bridge(path)
+    root = bridge.projects[project]["path"]
+    # Local administrator can inspect candidates; they remain invisible to MCP until saved.
+    candidates = [r for r in bridge._ls() if isinstance(r.get("address"), str)
+                  and "/" not in r["address"] and _path_is_allowed(r.get("cwd"), root)]
+    address = choose("Terminais locais no projeto", [
+        (r["address"], f"{r['address']} | {r.get('name') or '-'} | {r.get('agent') or 'unknown'}")
+        for r in candidates
+    ])
+    if not address:
+        return
+    agent = pick_agent(cfg["projects"][project])
+    if not agent:
+        return
+    alias = ask("Alias", "Identificador da sessão:", f"{agent}-{address}"[:32])
+    if not alias:
+        return
+    attached = cfg.setdefault("attached_sessions", {})
+    if alias in attached:
+        raise BridgeError("Alias já utilizado.")
+    if confirm(f"Autorizar a sessão {address} para {project} ({agent})?\n"
+               "Envio continua bloqueado se a identidade não for confirmada pelo Herdr."):
+        attached[alias] = {"terminal": address, "project": project, "agent": agent}
+        save_config(path, cfg)
+        notice("Sessão cadastrada.")
+
+
+def sessions(path):
+    bridge = Bridge(path)
+    rows = bridge.list_sessions()
+    address = choose("Sessões autorizadas", [
+        (r["address"], f"{r['project']} | {r['alias']} | {r['status']} | "
+                        f"{r['reported_agent'] or 'unknown'}")
+        for r in rows
+    ])
+    if not address:
+        return
+    while True:
+        bridge = Bridge(path)
+        info = bridge.get_session(address)
+        options = [
+            ("attach", "Abrir terminal interativo (Ctrl+\\ para voltar)"),
+            ("observe", "Acompanhar terminal sem digitar"),
+            ("status", "Ver diagnóstico da sessão"),
+        ]
+        if info["can_send"]:
+            options.append(("send", "Enviar instrução"))
+        if bridge.allow_interrupt and info["can_send"]:
+            options.append(("interrupt", "Solicitar interrupção"))
+        options.append(("back", "Voltar"))
+        action = choose(info["alias"], options,
+                        f"{info['project']} | {info['status']} | "
+                        f"envio MCP: {'permitido' if info['can_send'] else 'bloqueado'}")
+        if not action or action == "back":
+            return
+        if action in ("attach", "observe"):
+            if info["state"] != "live":
+                notice("Sessão não está ativa.")
+                continue
+            if action == "attach" and not confirm("Abrir terminal para interação humana direta?\n"
+                                                   "Aprovações ficam sob sua responsabilidade."):
+                continue
+            args = [bridge.hc, "attach"]
+            if action == "observe":
+                args.append("--observe")
+            # This is local human interaction, never a remote MCP tool.
+            subprocess.run([*args, address], shell=False, check=False)
+        elif action == "status":
+            notice(json.dumps(info, ensure_ascii=False, indent=2))
+        elif action == "send":
+            message = ask("Instrução", "Mensagem para o agente:")
+            if message and confirm("Enviar esta instrução à sessão selecionada?"):
+                bridge.send_message(address, message)
+                notice("Mensagem aceita pelo Herdr; não comprova conclusão.")
+        elif action == "interrupt" and confirm("Solicitar interrupção desta sessão?"):
+            bridge.interrupt_session(address)
+
+
+def doctor(path):
+    bridge = Bridge(path)
+    version = run_hc(bridge.hc, ["--version"], 10).strip()
+    projects = bridge.list_projects()
+    rows = bridge.list_sessions()
+    notice(f"Herdr: {version}\nConfig: {path}\n"
+           f"Projetos disponíveis: {sum(p['available'] for p in projects)}/{len(projects)}\n"
+           f"Sessões autorizadas: {len(rows)}\n"
+           "Este teste não valida o túnel nem o ChatGPT.")
+
+
+def main():
+    while True:
+        try:
+            cfg = load_config(CONFIG)
+            options = [("add", "Cadastrar projeto / worktree")]
+            if cfg["projects"]:
+                options.extend([
+                    ("start", "Iniciar Claude / Codex"),
+                    ("sessions", "Sessões e terminal interativo"),
+                    ("authorize", "Autorizar sessão Herdr existente"),
+                    ("profile", "Configurar conta Claude por projeto"),
+                    ("doctor", "Diagnóstico local"),
+                ])
+            options.append(("quit", "Sair (agentes continuam executando)"))
+            action = choose(TITLE, options, f"Config: {CONFIG}\nProjetos: {len(cfg['projects'])}")
+            if not action or action == "quit":
+                return
+            if action == "add":
+                add_project(CONFIG, cfg)
+            elif action == "start":
+                start_agent(CONFIG, cfg)
+            elif action == "sessions":
+                sessions(CONFIG)
+            elif action == "authorize":
+                authorize_existing(CONFIG, cfg)
+            elif action == "profile":
+                configure_profile(CONFIG, cfg)
+            elif action == "doctor":
+                doctor(CONFIG)
+        except (BridgeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            notice(str(exc), title="Operação não concluída")
+            if not CONFIG.exists() and isinstance(exc, OSError):
+                return
+        except KeyboardInterrupt:
+            return
+
+
+if __name__ == "__main__":
+    main()

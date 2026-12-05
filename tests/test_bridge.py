@@ -60,6 +60,22 @@ class BridgeTests(unittest.TestCase):
         self.cfg_path.write_text(json.dumps(self.cfg), encoding='utf-8')
         self.bridge = Bridge(self.cfg_path, self.fake)
 
+
+    def test_project_command_override(self):
+        self.cfg['projects']['demo']['agent_commands'] = {
+            'claude': ['custom-claude', '--example']
+        }
+        self.reload()
+        self.bridge.start_agent('demo', 'claude')
+        self.assertEqual(self.fake.calls[-1][1][-2:], ['custom-claude', '--example'])
+        self.bridge.start_agent('demo', 'codex')
+        self.assertEqual(self.fake.calls[-1][1][-1], 'codex')
+
+    def test_invalid_project_command_override(self):
+        self.cfg['projects']['demo']['agent_commands'] = {'claude': 'not-an-argv-list'}
+        with self.assertRaises(BridgeError):
+            self.reload()
+
     def test_projects_are_allowlisted(self):
         projects = self.bridge.list_projects()
         self.assertEqual([p['project'] for p in projects], ['demo'])
