@@ -15,12 +15,23 @@ class FakeHC:
         self.entries = entries
         self.calls = []
         self.read_output = 'screen line\n' * 4
+        self.summary_only = False
 
     def __call__(self, executable, args, timeout):
         self.calls.append((executable, args, timeout))
         op = args[0]
         if op == 'ls':
-            return json.dumps({'terminals': self.entries})
+            rows = self.entries
+            if self.summary_only:
+                rows = []
+                for entry in self.entries:
+                    rec = {k: v for k, v in entry.items() if k not in ('labels', 'foreground', 'status')}
+                    status = entry.get('status')
+                    rec['status'] = status.get('state') if isinstance(status, dict) else status
+                    if isinstance(status, dict):
+                        rec['agent'] = status.get('app')
+                    rows.append(rec)
+            return json.dumps({'terminals': rows})
         if op == 'get':
             wanted = args[-1]
             rec = next((v for v in self.entries if v['address'] == wanted), None)
@@ -86,6 +97,38 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['address'], 't1')
         self.assertEqual(rows[0]['reported_agent'], 'claude')
+
+    def test_core_0122_summary_and_full_record(self):
+        self.fake.summary_only = True
+        self.fake.entries[0] = dict(self.good, status={'app': 'claude-code', 'state': 'idle'})
+        del self.fake.entries[0]['agent']
+        self.assertEqual(self.bridge.list_sessions()[0]['reported_agent'], 'claude')
+        self.assertTrue(self.bridge.get_session('t1')['can_send'])
+        self.assertTrue(self.bridge.send_message('t1', 'Oi')['accepted_by_hc'])
+
+    def test_summary_without_authorization_stays_hidden(self):
+        self.fake.summary_only = True
+        self.fake.entries[0] = dict(self.good, labels={})
+        self.assertEqual(self.bridge.list_sessions(), [])
+
+    def test_summary_attached_session_and_claude_alias(self):
+        self.fake.summary_only = True
+        self.fake.entries[0] = dict(self.good, agent='claude-code', labels={})
+        self.cfg['attached_sessions'] = {
+            'claude-existente': {'project': 'demo', 'terminal': 't1', 'agent': 'claude'}
+        }
+        self.reload()
+        self.assertTrue(self.bridge.get_session('t1')['can_send'])
+
+    def test_summary_shell_foreground_still_blocks(self):
+        self.fake.summary_only = True
+        self.fake.entries[0] = dict(self.good, status={'app': 'claude-code', 'state': 'idle'},
+                                    foreground={'name': 'powershell.exe'})
+        self.assertFalse(self.bridge.get_session('t1')['can_send'])
+
+    def test_remote_address_is_not_authorized(self):
+        self.fake.entries[0] = dict(self.good, address='remote/t1')
+        self.assertEqual(self.bridge.list_sessions(), [])
 
     def test_foreign_session_does_not_appear_even_when_labeled(self):
         self.fake.entries[0] = dict(self.good, cwd=str(self.elsewhere))

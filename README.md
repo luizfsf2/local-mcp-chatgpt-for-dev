@@ -13,6 +13,8 @@ O cadastro de projeto abre um explorador de diretórios na própria TUI. Selecio
 
 A TUI encontra automaticamente diretórios `~/.claude*` e `~/.codex*` (somente pastas no diretório home, sem ler credenciais). A existência de uma pasta não confirma login. Também é possível escolher o ambiente padrão do CLI ou informar outro diretório. A escolha é feita para cada agente autorizado, e pode ser alterada no menu **Configurar perfil Claude / Codex por projeto**. O perfil por projeto é salvo em `projects.<nome>.agent_commands.claude` ou `projects.<nome>.agent_commands.codex`. No Windows o launcher define `CLAUDE_CONFIG_DIR` ou `CODEX_HOME` apenas no PowerShell filho; se o Herdr não confirmar o agente, o MCP continua impedindo envio. A TUI permite interação humana direta no terminal, mas não contorna a autorização remota. Perfis, caminhos e credenciais reais não são versionados. A criação do túnel OpenAI continua sendo uma etapa separada. TUI e integração real ainda precisam de teste no Windows.
 
+**Compatibilidade com hc 0.1.22:** o painel usa a listagem resumida e recupera o registro completo com `hc get` quando faltam labels. A identidade reportada `claude-code` é normalizada para `claude`, inclusive em `status.app`. Sessões sem autorização continuam ocultas; endereços remotos são rejeitados. O diagnóstico distingue terminais locais de sessões autorizadas. Ao iniciar outro agente no mesmo projeto, o painel avisa se já há sessões autorizadas ativas.
+
 ## Capacidades (8 ferramentas)
 
 | MCP tool | Efeito |

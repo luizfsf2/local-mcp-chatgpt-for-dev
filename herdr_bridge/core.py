@@ -109,10 +109,13 @@ def _state(rec: dict) -> str:
 
 def _agent(rec: dict) -> str | None:
     """Use a Herdr-reported identity; do not infer from terminal text or cwd."""
-    val = rec.get("agent")
-    if isinstance(val, str) and val.lower() in ("claude", "codex"):
-        return val.lower()
-    return None
+    status = rec.get("status")
+    # hc get returns the actual OSC app in status.app; hc ls is a summary.
+    val = status.get("app") if isinstance(status, dict) else rec.get("agent")
+    if isinstance(status, dict) and not isinstance(val, str):
+        val = rec.get("agent")
+    aliases = {"claude": "claude", "claude-code": "claude", "codex": "codex", "codex-cli": "codex"}
+    return aliases.get(val.lower()) if isinstance(val, str) else None
 
 
 def _foreground_is_shell(rec: dict) -> bool:
@@ -238,8 +241,8 @@ class Bridge:
     def _admission(self, rec: dict) -> dict | None:
         """Both explicit local authorization and filesystem scope are required."""
         address, name = rec.get("address"), rec.get("name")
-        if not isinstance(address, str) or not address:
-            return None
+        if not isinstance(address, str) or not re.fullmatch(r"t[0-9]+", address):
+            return None  # Local Core only; never authorize a remote machine address.
         for alias, spec in self.attached.items():
             if spec["terminal"] in (address, name):
                 project = spec["project"]
@@ -260,6 +263,18 @@ class Bridge:
     def _sessions(self) -> list[dict]:
         allowed: list[dict] = []
         for rec in self._ls():
+            address = rec.get("address")
+            if not isinstance(address, str) or not re.fullmatch(r"t[0-9]+", address):
+                continue
+            if not any(_path_is_allowed(rec.get("cwd"), p["path"]) for p in self.projects.values()):
+                continue
+            # Core 0.1.22's ls deliberately omits labels. Do not guess authorization
+            # from a name or cwd: get the authoritative full terminal record.
+            if not isinstance(rec.get("labels"), dict):
+                try:
+                    rec = self._get(address)
+                except BridgeError:
+                    continue  # A disappearing/unreadable terminal stays unauthorized.
             permit = self._admission(rec)
             if permit:
                 allowed.append({

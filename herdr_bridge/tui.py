@@ -207,8 +207,16 @@ def start_agent(path, cfg):
     agent = pick_agent(cfg["projects"][project])
     if not agent:
         return
+    bridge = Bridge(path)
+    existing = [r for r in bridge.list_sessions()
+                if r["project"] == project and r["agent"] == agent and r["state"] == "live"]
+    if existing and not confirm(
+        f"Já existem {len(existing)} sessões ativas deste agente no projeto.\n"
+        "Deseja criar outra em vez de reutilizar uma sessão existente?"
+    ):
+        return
     if confirm(f"Iniciar {agent} em {project}?"):
-        result = Bridge(path).start_agent(project, agent)
+        result = bridge.start_agent(project, agent)
         notice(f"Solicitação de início aceita: {result['name']}\n"
                "Abra Sessões para confirmar o estado e acessar o terminal.")
 
@@ -300,8 +308,10 @@ def doctor(path):
     version = run_hc(bridge.hc, ["--version"], 10).strip()
     projects = bridge.list_projects()
     rows = bridge.list_sessions()
+    local = [r for r in bridge._ls() if isinstance(r.get("address"), str) and re.fullmatch(r"t[0-9]+", r["address"])]
     notice(f"Herdr: {version}\nConfig: {path}\n"
            f"Projetos disponíveis: {sum(p['available'] for p in projects)}/{len(projects)}\n"
+           f"Terminais locais no Herdr: {len(local)} (inclui finalizados)\n"
            f"Sessões autorizadas: {len(rows)}\n"
            "Este teste não valida o túnel nem o ChatGPT.")
 
