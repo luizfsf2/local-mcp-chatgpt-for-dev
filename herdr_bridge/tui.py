@@ -15,6 +15,7 @@ from prompt_toolkit.shortcuts import (
 
 from .core import Bridge, BridgeError, _path_is_allowed, run_hc
 from .profiles import discover_profiles, profile_command
+from .browser import browse_directory
 
 
 TITLE = "Herdr Agent Bridge"
@@ -132,12 +133,16 @@ def pick_agent(spec):
 
 
 def add_project(path, cfg):
-    raw = ask("Novo projeto / worktree", "Caminho de um repositório ou worktree:")
-    if not raw:
+    # Prefer a nearby directory from an existing project, or the user's home.
+    start = Path.home()
+    for spec in reversed(list(cfg["projects"].values())):
+        candidate = Path(os.path.expandvars(os.path.expanduser(spec["path"])))
+        if candidate.is_dir():
+            start = candidate.parent
+            break
+    root = browse_directory(choose, ask, notice, start)
+    if root is None:
         return
-    root = Path(os.path.expandvars(os.path.expanduser(raw.strip().strip('"')))).resolve()
-    if not root.is_dir():
-        raise BridgeError("Pasta não encontrada.")
     found = worktrees(root)
     if found:
         selected = choose("Worktrees registrados no Git", [
