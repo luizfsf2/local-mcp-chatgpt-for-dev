@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from herdr_bridge import Bridge, BridgeError, run_hc
-from herdr_bridge.lifecycle import open_agent, close_local, remove_finished_local
+from herdr_bridge.lifecycle import open_agent, close_local, remove_finished_local, attach_local
 
 
 class FakeHC:
@@ -92,6 +92,20 @@ class BridgeTests(unittest.TestCase):
         outcome = open_agent(self.bridge, 'demo', 'claude')
         self.assertEqual(outcome['action'], 'reuse')
         self.assertFalse(any(a[0] == 'run' for _, a, _ in self.fake.calls))
+        from herdr_bridge.audit import LifecycleAudit
+        events = LifecycleAudit(self.cfg_path).read()
+        self.assertEqual(events[-1]['decision'], 'reuse')
+        self.assertEqual(events[-1]['terminal'], 't1')
+
+    def test_attach_records_safe_state_before_and_after(self):
+        from herdr_bridge.audit import LifecycleAudit
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(attach_local(self.bridge, 't1'), 0)
+        events = LifecycleAudit(self.cfg_path).read()
+        self.assertEqual([event['event'] for event in events], ['attach_before', 'attach_after'])
+        self.assertEqual(events[0]['terminal'], 't1')
+        self.assertEqual(events[1]['return_code'], 0)
+        self.assertNotIn('screen', events[0])
 
     def test_open_reports_multiple_without_killing(self):
         self.fake.entries.append(dict(self.good, address='t2', name='another'))

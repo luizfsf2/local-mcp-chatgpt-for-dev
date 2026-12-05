@@ -22,11 +22,13 @@ def discover_profiles(agent: str, home: Path | None = None) -> list[Path]:
     )
 
 
-def profile_command(agent: str, profile: str | Path | None, *, windows: bool | None = None) -> list[str]:
+def profile_command(agent: str, profile: str | Path | None, *, windows: bool | None = None,
+                    cli_args: list[str] | None = None) -> list[str]:
     if agent not in PROFILE_ENV:
         raise BridgeError("Agente desconhecido.")
+    cli_args = cli_args or []
     if not profile:
-        return [agent]
+        return [agent, *cli_args]
     folder = Path(os.path.expandvars(os.path.expanduser(str(profile)))).resolve()
     if not folder.is_dir():
         raise BridgeError(f"Diretório de perfil {agent} não encontrado.")
@@ -34,7 +36,9 @@ def profile_command(agent: str, profile: str | Path | None, *, windows: bool | N
     if windows is None:
         windows = os.name == "nt"
     if not windows:
-        return ["env", f"{variable}={folder}", agent]
+        return ["env", f"{variable}={folder}", agent, *cli_args]
     literal = str(folder).replace("'", "''")
+    args_literal = " ".join("'" + arg.replace("'", "''") + "'" for arg in cli_args)
+    invocation = f"& {agent}" + (f" {args_literal}" if args_literal else "")
     return ["powershell.exe", "-NoLogo", "-NoProfile", "-Command",
-            f"$env:{variable} = '{literal}'; & {agent}; exit $LASTEXITCODE"]
+            f"$env:{variable} = '{literal}'; {invocation}; exit $LASTEXITCODE"]

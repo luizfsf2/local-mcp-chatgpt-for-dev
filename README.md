@@ -21,6 +21,12 @@ Abra `herdr-bridge` e selecione um projeto. O painel consulta as sessões ao abr
 
 As sessões finalizadas ficam no histórico, fora da lista principal. Ações locais permitem encerrar uma sessão ativa ou remover um registro finalizado, com confirmação e revalidação. Não são ferramentas MCP e não há encerramento automático de processos ativos ou exclusão automática de histórico. Perfis alterados valem apenas para novos processos; sessões já abertas mantêm a conta anterior. O painel ainda não tem atualização contínua em segundo plano nem gerenciamento do Secure MCP Tunnel.
 
+### Diagnóstico de ciclo de vida e PoC de conversas
+
+Use **Ver log e diagnóstico de persistência** no menu principal para consultar os últimos eventos e os metadados atuais do Herdr. O log lifecycle.jsonl fica ao lado do config.json e registra decisões de criação/reutilização/bloqueio e snapshots antes/depois de hc attach. O Bridge usa somente campos permitidos; saída do terminal, prompts e credenciais não são registrados. PID fica vazio quando hc não fornece esse campo. O registro conversations.json da PoC guarda apenas projeto, agente, session ID nativo, diretório e caminho do perfil. Ele não ativa retomada automática no fluxo de produção.
+
+O módulo local herdr_bridge.native_sessions prepara Claude com --session-id <UUID>, extrai o ID do metadado session_meta de um rollout Codex, e compõe retomadas exatas com claude --resume <UUID> ou codex resume <UUID>, reaplicando o perfil indicado. A PoC recusa retomar com um perfil diferente. O CLI continua responsável por reportar ID inexistente ou transcript indisponível; um UUID gerado antes do primeiro turno pode não corresponder a uma conversa recuperável. Nenhum fallback usa --continue ou --last.
+
 ## Capacidades (8 ferramentas)
 
 | MCP tool | Efeito |

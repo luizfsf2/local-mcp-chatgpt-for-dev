@@ -14,9 +14,13 @@ from prompt_toolkit.shortcuts import (
 )
 
 from .core import Bridge, BridgeError, _path_is_allowed, run_hc
+from .audit import LifecycleAudit
 from .profiles import discover_profiles, profile_command
 from .browser import browse_directory
-from .lifecycle import open_agent, project_sessions, close_local, remove_finished_local
+from .lifecycle import (
+    open_agent, project_sessions, close_local, remove_finished_local,
+    attach_local, lifecycle_diagnostics,
+)
 
 
 TITLE = "Herdr Agent Bridge"
@@ -330,7 +334,7 @@ def session_panel(path, address):
             if action == "observe":
                 args.append("--observe")
             # This is local human interaction, never a remote MCP tool.
-            subprocess.run([*args, address], shell=False, check=False)
+            attach_local(bridge, address, observe=action == "observe")
         elif action == "status":
             notice(json.dumps(info, ensure_ascii=False, indent=2))
         elif action == "read":
@@ -367,6 +371,17 @@ def doctor(path):
            "Este teste não valida o túnel nem o ChatGPT.")
 
 
+def show_lifecycle_diagnostics(path):
+    """Display the safe local lifecycle log and live Herdr metadata."""
+    audit = LifecycleAudit(path)
+    try:
+        data = lifecycle_diagnostics(Bridge(path))
+    except (BridgeError, OSError) as exc:
+        data = {"log_path": str(audit.path), "herdr_error_type": type(exc).__name__,
+                "events": audit.read(), "current_authorized_terminals": []}
+    notice(json.dumps(data, ensure_ascii=False, indent=2), title="Diagnóstico do ciclo de vida")
+
+
 def main():
     while True:
         try:
@@ -390,7 +405,9 @@ def main():
             options.append(("add", "Cadastrar projeto / worktree"))
             if cfg["projects"]:
                 options.append(("doctor", "Diagnóstico local"))
-            options.extend([("refresh", "Atualizar painel"), ("quit", "Sair (agentes continuam executando)")])
+            options.extend([("diagnostics", "Ver log e diagnóstico de persistência"),
+                            ("refresh", "Atualizar painel"),
+                            ("quit", "Sair (agentes continuam executando)")])
             action = choose(TITLE, options, subtitle)
             if not action or action == "quit":
                 return
@@ -400,6 +417,8 @@ def main():
                 add_project(CONFIG, cfg)
             elif action == "doctor":
                 doctor(CONFIG)
+            elif action == "diagnostics":
+                show_lifecycle_diagnostics(CONFIG)
         except (BridgeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             notice(str(exc), title="Operação não concluída")
             if not CONFIG.exists() and isinstance(exc, OSError):
