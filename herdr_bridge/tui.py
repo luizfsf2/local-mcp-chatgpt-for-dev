@@ -14,6 +14,7 @@ from prompt_toolkit.shortcuts import (
 )
 
 from .core import Bridge, BridgeError, _path_is_allowed, run_hc
+from .profiles import discover_profiles, profile_command
 
 
 TITLE = "Herdr Agent Bridge"
@@ -97,18 +98,26 @@ def worktrees(path):
     return [r for r in rows if not r.get("skip") and Path(r["path"]).is_dir()]
 
 
-def claude_command(profile):
-    """A per-process launcher, without exporting credentials or changing the Core."""
-    if not profile:
-        return ["claude"]
-    folder = Path(os.path.expandvars(os.path.expanduser(profile))).resolve()
-    if not folder.is_dir():
-        raise BridgeError("Diretório do perfil Claude não encontrado.")
-    if os.name != "nt":
-        return ["env", f"CLAUDE_CONFIG_DIR={folder}", "claude"]
-    literal = str(folder).replace("'", "''")
-    return ["powershell.exe", "-NoLogo", "-NoProfile", "-Command",
-            f"$env:CLAUDE_CONFIG_DIR = '{literal}'; & claude; exit $LASTEXITCODE"]
+def pick_profile(agent):
+    """Return argv for a chosen profile, or None on cancellation."""
+    options = [("default", "Padrão do CLI (ambiente atual)")]
+    for folder in discover_profiles(agent):
+        options.append(("path:" + str(folder), f"{folder.name} | {folder}"))
+    options.append(("manual", "Outro diretório..."))
+    selected = choose(
+        f"Perfil {agent}", options,
+        f"Pastas ~/.{agent}* encontradas. A existência não confirma login.",
+    )
+    if selected is None:
+        return None
+    if selected == "default":
+        return profile_command(agent, None)
+    if selected == "manual":
+        profile = ask(f"Perfil {agent}", "Diretório de configuração já existente:")
+        if not profile or not profile.strip():
+            return None
+        return profile_command(agent, profile.strip())
+    return profile_command(agent, selected.removeprefix("path:"))
 
 
 def pick_project(cfg):
@@ -154,12 +163,13 @@ def add_project(path, cfg):
     if not agents:
         return
     spec = {"path": str(root), "agents": agents}
-    if "claude" in agents:
-        profile = ask("Conta Claude", "Diretório de configuração da conta já autenticada.\n"
-                      "Vazio = ~/.claude. Exemplo: ~/.claude-hv")
-        if profile is None:
+    commands = {}
+    for agent in agents:
+        argv = pick_profile(agent)
+        if argv is None:
             return
-        spec["agent_commands"] = {"claude": claude_command(profile.strip())}
+        commands[agent] = argv
+    spec["agent_commands"] = commands
     if confirm(f"Autorizar {name} para {', '.join(agents)}?\n{root}"):
         cfg["projects"][name] = spec
         save_config(path, cfg)
@@ -171,13 +181,15 @@ def configure_profile(path, cfg):
     if not project:
         return
     spec = cfg["projects"][project]
-    if "claude" not in spec.get("agents", ["claude", "codex"]):
-        raise BridgeError("Claude não está autorizado neste projeto.")
-    profile = ask("Conta Claude", "Diretório da conta autenticada (ex.: ~/.claude-hv).\n"
-                  "Vazio = comando Claude padrão.")
-    if profile is None:
+    agent = pick_agent(spec)
+    if not agent:
         return
-    spec.setdefault("agent_commands", {})["claude"] = claude_command(profile.strip())
+    argv = pick_profile(agent)
+    if argv is None:
+        return
+    if not confirm(f"Alterar o perfil {agent} de {project} para novas sessões?"):
+        return
+    spec.setdefault("agent_commands", {})[agent] = argv
     save_config(path, cfg)
     notice("Perfil salvo para novas sessões deste projeto.\n"
            "Sessões abertas não mudam de conta.")
@@ -299,7 +311,7 @@ def main():
                     ("start", "Iniciar Claude / Codex"),
                     ("sessions", "Sessões e terminal interativo"),
                     ("authorize", "Autorizar sessão Herdr existente"),
-                    ("profile", "Configurar conta Claude por projeto"),
+                    ("profile", "Configurar perfil Claude / Codex por projeto"),
                     ("doctor", "Diagnóstico local"),
                 ])
             options.append(("quit", "Sair (agentes continuam executando)"))
