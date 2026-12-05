@@ -8,6 +8,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from herdr_bridge import Bridge
+from herdr_bridge.lifecycle import open_agent
 
 CONFIG = Path(os.environ.get("HERDR_BRIDGE_CONFIG", str(Path(__file__).with_name("config.json"))))
 def get_bridge() -> Bridge:
@@ -43,8 +44,8 @@ def read_session(session: str, lines: int = 60) -> dict:
 
 @mcp.tool()
 def start_agent(project: str, agent: str) -> dict:
-    """Start a persistent Claude Code or Codex CLI in an allowlisted local project."""
-    return get_bridge().start_agent(project, agent)
+    """Reuse an existing authorized agent or start one if none exists. If multiple exist, select a returned session; if needs_attention, resolve locally."""
+    return open_agent(get_bridge(), project, agent)
 
 
 @mcp.tool()

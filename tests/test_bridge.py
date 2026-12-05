@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from herdr_bridge import Bridge, BridgeError, run_hc
+from herdr_bridge.lifecycle import open_agent, close_local, remove_finished_local
 
 
 class FakeHC:
@@ -38,7 +39,7 @@ class FakeHC:
             return json.dumps({'terminal': rec})
         if op == 'read':
             return self.read_output
-        if op in ('send', 'interrupt', 'wait', 'run'):
+        if op in ('send', 'interrupt', 'wait', 'run', 'kill', 'rm'):
             return json.dumps({'ok': True, 'address': 't10'} if op == 'run' else {'ok': True})
         raise AssertionError(f'Unexpected command: {args}')
 
@@ -86,6 +87,41 @@ class BridgeTests(unittest.TestCase):
         self.cfg['projects']['demo']['agent_commands'] = {'claude': 'not-an-argv-list'}
         with self.assertRaises(BridgeError):
             self.reload()
+
+    def test_open_reuses_existing_agent(self):
+        outcome = open_agent(self.bridge, 'demo', 'claude')
+        self.assertEqual(outcome['action'], 'reuse')
+        self.assertFalse(any(a[0] == 'run' for _, a, _ in self.fake.calls))
+
+    def test_open_reports_multiple_without_killing(self):
+        self.fake.entries.append(dict(self.good, address='t2', name='another'))
+        outcome = open_agent(self.bridge, 'demo', 'claude')
+        self.assertEqual(outcome['action'], 'choose')
+        self.assertEqual(len(outcome['sessions']), 2)
+        self.assertFalse(any(a[0] in ('run', 'kill', 'rm') for _, a, _ in self.fake.calls))
+
+    def test_open_does_not_duplicate_unregistered_agent(self):
+        self.fake.entries[0] = dict(self.good, labels={})
+        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'needs_attention')
+        self.assertFalse(any(a[0] == 'run' for _, a, _ in self.fake.calls))
+
+    def test_open_starts_when_no_candidate(self):
+        self.fake.entries.clear()
+        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'started')
+
+    def test_local_close_rechecks_name(self):
+        with self.assertRaises(BridgeError):
+            close_local(self.bridge, 't1', 'wrong-name')
+        self.assertFalse(any(a[0] == 'kill' for _, a, _ in self.fake.calls))
+        close_local(self.bridge, 't1', self.good['name'])
+        self.assertEqual(self.fake.calls[-1][1], ['kill', '--json', 't1'])
+
+    def test_remove_only_finished(self):
+        with self.assertRaises(BridgeError):
+            remove_finished_local(self.bridge, 't1', self.good['name'])
+        self.fake.entries[0] = dict(self.good, state='finished')
+        remove_finished_local(self.bridge, 't1', self.good['name'])
+        self.assertEqual(self.fake.calls[-1][1], ['rm', '--json', 't1'])
 
     def test_projects_are_allowlisted(self):
         projects = self.bridge.list_projects()

@@ -16,6 +16,7 @@ from prompt_toolkit.shortcuts import (
 from .core import Bridge, BridgeError, _path_is_allowed, run_hc
 from .profiles import discover_profiles, profile_command
 from .browser import browse_directory
+from .lifecycle import open_agent, project_sessions, close_local, remove_finished_local
 
 
 TITLE = "Herdr Agent Bridge"
@@ -181,8 +182,8 @@ def add_project(path, cfg):
         notice("Projeto autorizado. A alteração vale para as próximas chamadas MCP.")
 
 
-def configure_profile(path, cfg):
-    project = pick_project(cfg)
+def configure_profile(path, cfg, project=None):
+    project = project or pick_project(cfg)
     if not project:
         return
     spec = cfg["projects"][project]
@@ -200,36 +201,78 @@ def configure_profile(path, cfg):
            "Sessões abertas não mudam de conta.")
 
 
-def start_agent(path, cfg):
-    project = pick_project(cfg)
-    if not project:
-        return
-    agent = pick_agent(cfg["projects"][project])
-    if not agent:
-        return
-    bridge = Bridge(path)
-    existing = [r for r in bridge.list_sessions()
-                if r["project"] == project and r["agent"] == agent and r["state"] == "live"]
-    if existing and not confirm(
-        f"Já existem {len(existing)} sessões ativas deste agente no projeto.\n"
-        "Deseja criar outra em vez de reutilizar uma sessão existente?"
-    ):
-        return
-    if confirm(f"Iniciar {agent} em {project}?"):
-        result = bridge.start_agent(project, agent)
-        notice(f"Solicitação de início aceita: {result['name']}\n"
-               "Abra Sessões para confirmar o estado e acessar o terminal.")
+def project_panel(path, project):
+    """One project, with current sessions and contextual actions."""
+    while True:
+        cfg = load_config(path)
+        bridge = Bridge(path)
+        spec = cfg["projects"][project]
+        rows = [r for r in bridge.list_sessions() if r["project"] == project]
+        live = [r for r in rows if r["state"] == "live"]
+        finished = [r for r in rows if r["state"] == "finished"]
+        options = []
+        for agent in spec.get("agents", ["claude", "codex"]):
+            count = sum(r["agent"] == agent for r in live)
+            label = (f"Abrir {agent} ({count} ativo(s))" if count
+                     else f"Trabalhar com {agent} (abrir ou iniciar)")
+            options.append(("agent:" + agent, label))
+        options.extend(("session:" + r["address"],
+                        f"{r['agent']} | {r['alias']} | {r['status']}") for r in live)
+        if finished:
+            options.append(("history", f"Histórico ({len(finished)} finalizadas)"))
+        options.extend([("authorize", "Associar terminal existente"),
+                        ("profile", "Configurar perfis"),
+                        ("back", "Voltar")])
+        action = choose(project, options,
+                        f"{spec['path']}\n{len(live)} agente(s) ativo(s) · "
+                        f"{len(finished)} finalizada(s) (ocultas)")
+        if not action or action == "back":
+            return
+        if action.startswith("agent:"):
+            agent = action.removeprefix("agent:")
+            result = open_agent(bridge, project, agent)
+            if result["action"] == "needs_attention":
+                notice(result["note"])
+                authorize_existing(path, cfg, project=project)
+                continue
+            if result["action"] == "started":
+                notice(f"Inicialização solicitada: {result['name']}\n"
+                       "O painel será atualizado. Se a sessão não aparecer, "
+                       "use Associar terminal existente antes de tentar criar outra.")
+                continue
+            candidates = result["sessions"]
+            if len(candidates) == 1:
+                address = candidates[0]["address"]
+            else:
+                address = choose("Escolher agente existente", [
+                    (r["address"], f"{r['alias']} | {r['status']}") for r in candidates
+                ], "Há várias sessões. Nenhuma será encerrada automaticamente.")
+            if address:
+                session_panel(path, address)
+        elif action.startswith("session:"):
+            session_panel(path, action.removeprefix("session:"))
+        elif action == "history":
+            address = choose("Sessões finalizadas", [
+                (r["address"], f"{r['alias']} | {r['status']}") for r in finished
+            ])
+            if address:
+                session_panel(path, address)
+        elif action == "authorize":
+            authorize_existing(path, cfg, project=project)
+        elif action == "profile":
+            configure_profile(path, cfg, project=project)
 
 
-def authorize_existing(path, cfg):
-    project = pick_project(cfg)
+def authorize_existing(path, cfg, project=None):
+    project = project or pick_project(cfg)
     if not project:
         return
     bridge = Bridge(path)
     root = bridge.projects[project]["path"]
     # Local administrator can inspect candidates; they remain invisible to MCP until saved.
     candidates = [r for r in bridge._ls() if isinstance(r.get("address"), str)
-                  and "/" not in r["address"] and _path_is_allowed(r.get("cwd"), root)]
+                  and re.fullmatch(r"t[0-9]+", r["address"]) and _path_is_allowed(r.get("cwd"), root)
+                  and r.get("state") == "live"]
     address = choose("Terminais locais no projeto", [
         (r["address"], f"{r['address']} | {r.get('name') or '-'} | {r.get('agent') or 'unknown'}")
         for r in candidates
@@ -252,24 +295,20 @@ def authorize_existing(path, cfg):
         notice("Sessão cadastrada.")
 
 
-def sessions(path):
-    bridge = Bridge(path)
-    rows = bridge.list_sessions()
-    address = choose("Sessões autorizadas", [
-        (r["address"], f"{r['project']} | {r['alias']} | {r['status']} | "
-                        f"{r['reported_agent'] or 'unknown'}")
-        for r in rows
-    ])
-    if not address:
-        return
+def session_panel(path, address):
     while True:
         bridge = Bridge(path)
         info = bridge.get_session(address)
-        options = [
-            ("attach", "Abrir terminal interativo (Ctrl+\\ para voltar)"),
-            ("observe", "Acompanhar terminal sem digitar"),
-            ("status", "Ver diagnóstico da sessão"),
-        ]
+        options = [("status", "Ver diagnóstico da sessão")]
+        if info["state"] == "live":
+            options[0:0] = [
+                ("attach", "Abrir terminal interativo (Ctrl+\\ para voltar)"),
+                ("observe", "Acompanhar terminal sem digitar"),
+            ]
+            options.append(("close", "Encerrar agente"))
+        elif info["state"] == "finished":
+            options.append(("read", "Ler histórico"))
+            options.append(("remove", "Remover registro finalizado"))
         if info["can_send"]:
             options.append(("send", "Enviar instrução"))
         if bridge.allow_interrupt and info["can_send"]:
@@ -294,6 +333,18 @@ def sessions(path):
             subprocess.run([*args, address], shell=False, check=False)
         elif action == "status":
             notice(json.dumps(info, ensure_ascii=False, indent=2))
+        elif action == "read":
+            notice(bridge.read_session(address)["screen"])
+        elif action == "close":
+            if confirm(f"Encerrar {info['alias']} ({info['status']})?\n"
+                       "O processo será terminado. Trabalho não salvo pode ser perdido."):
+                close_local(bridge, address, info.get("name"))
+                notice("Encerramento solicitado. O painel será atualizado.")
+                return
+        elif action == "remove":
+            if confirm(f"Remover o registro e o histórico de {info['alias']}?"):
+                remove_finished_local(bridge, address, info.get("name"))
+                return
         elif action == "send":
             message = ask("Instrução", "Mensagem para o agente:")
             if message and confirm("Enviar esta instrução à sessão selecionada?"):
@@ -320,29 +371,33 @@ def main():
     while True:
         try:
             cfg = load_config(CONFIG)
-            options = [("add", "Cadastrar projeto / worktree")]
+            options = []
+            subtitle = f"Config: {CONFIG}\n"
             if cfg["projects"]:
-                options.extend([
-                    ("start", "Iniciar Claude / Codex"),
-                    ("sessions", "Sessões e terminal interativo"),
-                    ("authorize", "Autorizar sessão Herdr existente"),
-                    ("profile", "Configurar perfil Claude / Codex por projeto"),
-                    ("doctor", "Diagnóstico local"),
-                ])
-            options.append(("quit", "Sair (agentes continuam executando)"))
-            action = choose(TITLE, options, f"Config: {CONFIG}\nProjetos: {len(cfg['projects'])}")
+                bridge = Bridge(CONFIG)
+                try:
+                    rows = bridge.list_sessions()
+                    for project in cfg["projects"]:
+                        count = sum(r["project"] == project and r["state"] == "live" for r in rows)
+                        options.append(("project:" + project, f"{project} | {count} ativo(s)"))
+                    subtitle += f"Herdr acessível · {len(cfg['projects'])} projeto(s)"
+                except (BridgeError, OSError) as exc:
+                    options.extend(("project:" + p, f"{p} | estado indisponível")
+                                   for p in cfg["projects"])
+                    subtitle += f"Herdr indisponível: {exc}"
+            else:
+                subtitle += "Cadastre seu primeiro projeto."
+            options.append(("add", "Cadastrar projeto / worktree"))
+            if cfg["projects"]:
+                options.append(("doctor", "Diagnóstico local"))
+            options.extend([("refresh", "Atualizar painel"), ("quit", "Sair (agentes continuam executando)")])
+            action = choose(TITLE, options, subtitle)
             if not action or action == "quit":
                 return
-            if action == "add":
+            if action.startswith("project:"):
+                project_panel(CONFIG, action.removeprefix("project:"))
+            elif action == "add":
                 add_project(CONFIG, cfg)
-            elif action == "start":
-                start_agent(CONFIG, cfg)
-            elif action == "sessions":
-                sessions(CONFIG)
-            elif action == "authorize":
-                authorize_existing(CONFIG, cfg)
-            elif action == "profile":
-                configure_profile(CONFIG, cfg)
             elif action == "doctor":
                 doctor(CONFIG)
         except (BridgeError, OSError, ValueError, subprocess.SubprocessError) as exc:

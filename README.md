@@ -15,6 +15,12 @@ A TUI encontra automaticamente diretórios `~/.claude*` e `~/.codex*` (somente p
 
 **Compatibilidade com hc 0.1.22:** o painel usa a listagem resumida e recupera o registro completo com `hc get` quando faltam labels. A identidade reportada `claude-code` é normalizada para `claude`, inclusive em `status.app`. Sessões sem autorização continuam ocultas; endereços remotos são rejeitados. O diagnóstico distingue terminais locais de sessões autorizadas. Ao iniciar outro agente no mesmo projeto, o painel avisa se já há sessões autorizadas ativas.
 
+## Fluxo por projeto (v0.3.0)
+
+Abra `herdr-bridge` e selecione um projeto. O painel consulta as sessões ao abrir/retornar de cada ação e oferece **Trabalhar com Claude/Codex**: reutiliza a sessão ativa autorizada, pede escolha se houver várias, ou inicia uma nova quando não há candidatos. Terminais existentes não associados exigem revisão local; não são autorizados por nome ou diretório. A mesma decisão é usada pela ferramenta MCP `start_agent`, com trava de lançamento por arquivo de configuração. Não há repetição automática de um lançamento que falhou.
+
+As sessões finalizadas ficam no histórico, fora da lista principal. Ações locais permitem encerrar uma sessão ativa ou remover um registro finalizado, com confirmação e revalidação. Não são ferramentas MCP e não há encerramento automático de processos ativos ou exclusão automática de histórico. Perfis alterados valem apenas para novos processos; sessões já abertas mantêm a conta anterior. O painel ainda não tem atualização contínua em segundo plano nem gerenciamento do Secure MCP Tunnel.
+
 ## Capacidades (8 ferramentas)
 
 | MCP tool | Efeito |
@@ -23,7 +29,7 @@ A TUI encontra automaticamente diretórios `~/.claude*` e `~/.codex*` (somente p
 | `list_sessions()` | Lista somente sessões Herdr autorizadas, inclusive as finalizadas |
 | `get_session(session)` | Retorna estado e status reportados pelo Herdr; `unknown` não significa `done` |
 | `read_session(session, lines=60)` | Lê a tela/histórico até 200 linhas, limitadas a 24 mil caracteres |
-| `start_agent(project, agent)` | Inicia Claude ou Codex persistente em projeto permitido, se habilitado |
+| `start_agent(project, agent)` | Reutiliza agente autorizado ou inicia um novo quando não há candidatos, se habilitado |
 | `send_message(session, message)` | Envia instrução via `hc send`, se o agente em primeiro plano for confirmado |
 | `wait_session(session, seconds=8)` | Aguarda até 15 s por uma mudança; `timeout` é apenas um check-in |
 | `interrupt_session(session)` | Pede interrupção do agente; **desabilitado por padrão** |

@@ -8,3 +8,5 @@ config.json
 *.egg-info/
 build/
 dist/
+
+*.launch.lock
