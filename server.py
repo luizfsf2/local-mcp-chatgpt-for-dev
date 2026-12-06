@@ -6,7 +6,7 @@ Start through `python server.py`, or let the official tunnel-client start it.
 import os
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 from herdr_bridge import Bridge
 from herdr_bridge.lifecycle import open_agent
 
@@ -15,7 +15,7 @@ def get_bridge() -> Bridge:
     # Configuration is updated locally by the TUI, atomically.
     return Bridge(CONFIG)
 
-mcp = FastMCP("Herdr Agent Bridge")
+mcp = MCPServer("Herdr Agent Bridge")
 
 
 @mcp.tool()
