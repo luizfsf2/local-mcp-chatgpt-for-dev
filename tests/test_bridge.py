@@ -90,11 +90,11 @@ class BridgeTests(unittest.TestCase):
 
     def test_open_reuses_existing_agent(self):
         outcome = open_agent(self.bridge, 'demo', 'claude')
-        self.assertEqual(outcome['action'], 'reuse')
+        self.assertEqual(outcome['action'], 'reconnected')
         self.assertFalse(any(a[0] == 'run' for _, a, _ in self.fake.calls))
         from herdr_bridge.audit import LifecycleAudit
         events = LifecycleAudit(self.cfg_path).read()
-        self.assertEqual(events[-1]['decision'], 'reuse')
+        self.assertEqual(events[-1]['event'], 'conversation_reconnected')
         self.assertEqual(events[-1]['terminal'], 't1')
 
     def test_attach_records_safe_state_before_and_after(self):
@@ -116,12 +116,15 @@ class BridgeTests(unittest.TestCase):
 
     def test_open_does_not_duplicate_unregistered_agent(self):
         self.fake.entries[0] = dict(self.good, labels={})
-        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'needs_attention')
+        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'unavailable')
         self.assertFalse(any(a[0] == 'run' for _, a, _ in self.fake.calls))
 
     def test_open_starts_when_no_candidate(self):
         self.fake.entries.clear()
-        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'started')
+        result = open_agent(self.bridge, 'demo', 'claude')
+        self.assertEqual(result['action'], 'unavailable')
+        self.assertEqual(result['recovery_state'], 'identity_pending')
+        self.assertTrue(any(call[1][0] == 'run' for call in self.fake.calls))
 
     def test_local_close_rechecks_name(self):
         with self.assertRaises(BridgeError):

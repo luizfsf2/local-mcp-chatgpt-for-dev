@@ -15,17 +15,17 @@ A TUI encontra automaticamente diretórios `~/.claude*` e `~/.codex*` (somente p
 
 **Compatibilidade com hc 0.1.22:** o painel usa a listagem resumida e recupera o registro completo com `hc get` quando faltam labels. A identidade reportada `claude-code` é normalizada para `claude`, inclusive em `status.app`. Sessões sem autorização continuam ocultas; endereços remotos são rejeitados. O diagnóstico distingue terminais locais de sessões autorizadas. Ao iniciar outro agente no mesmo projeto, o painel avisa se já há sessões autorizadas ativas.
 
-## Fluxo por projeto (v0.3.0)
+## Fluxo por projeto (v0.4.0)
 
-Abra `herdr-bridge` e selecione um projeto. O painel consulta as sessões ao abrir/retornar de cada ação e oferece **Trabalhar com Claude/Codex**: reutiliza a sessão ativa autorizada, pede escolha se houver várias, ou inicia uma nova quando não há candidatos. Terminais existentes não associados exigem revisão local; não são autorizados por nome ou diretório. A mesma decisão é usada pela ferramenta MCP `start_agent`, com trava de lançamento por arquivo de configuração. Não há repetição automática de um lançamento que falhou.
+Abra `herdr-bridge` e selecione um projeto. **Continuar conversa** reconecta a um processo ativo cuja identidade foi confirmada ou recupera a conversa salva pelo ID nativo exato. **Nova conversa** é uma ação explícita e preserva os registros anteriores. A mesma camada é usada pelo MCP; `start_agent` recupera por padrão e aceita `new_conversation=true` para iniciar outra. A trava do arquivo de configuração serializa decisões concorrentes.
 
 As sessões finalizadas ficam no histórico, fora da lista principal. Ações locais permitem encerrar uma sessão ativa ou remover um registro finalizado, com confirmação e revalidação. Não são ferramentas MCP e não há encerramento automático de processos ativos ou exclusão automática de histórico. Perfis alterados valem apenas para novos processos; sessões já abertas mantêm a conta anterior. O painel ainda não tem atualização contínua em segundo plano nem gerenciamento do Secure MCP Tunnel.
 
-### Diagnóstico de ciclo de vida e PoC de conversas
+### Diagnóstico e persistência de conversas
 
-Use **Ver log e diagnóstico de persistência** no menu principal para consultar os últimos eventos e os metadados atuais do Herdr. O log lifecycle.jsonl fica ao lado do config.json e registra decisões de criação/reutilização/bloqueio e snapshots antes/depois de hc attach. O Bridge usa somente campos permitidos; saída do terminal, prompts e credenciais não são registrados. PID fica vazio quando hc não fornece esse campo. O registro conversations.json da PoC guarda apenas projeto, agente, session ID nativo, diretório e caminho do perfil. Ele não ativa retomada automática no fluxo de produção.
+Use **Ver log e diagnóstico de persistência** no menu principal para consultar eventos, estado de recuperação, metadados do Herdr e registros de conversa. O log lifecycle.jsonl fica ao lado do config.json. O Bridge não registra saída de terminal, prompts ou credenciais. PID fica vazio quando hc não fornece esse campo. O arquivo conversations.json armazena somente projeto, worktree, agente, perfil efetivo, session ID nativo, terminal Herdr e estado.
 
-O módulo local herdr_bridge.native_sessions prepara Claude com --session-id <UUID>, extrai o ID do metadado session_meta de um rollout Codex, e compõe retomadas exatas com claude --resume <UUID> ou codex resume <UUID>, reaplicando o perfil indicado. A PoC recusa retomar com um perfil diferente. O CLI continua responsável por reportar ID inexistente ou transcript indisponível; um UUID gerado antes do primeiro turno pode não corresponder a uma conversa recuperável. Nenhum fallback usa --continue ou --last.
+Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex é associado pelo ID do registro `session_meta` do rollout recém-criado, validado contra o worktree, e recupera com `codex resume <UUID>`. Se houver zero ou múltiplas correspondências Codex, o terminal pode iniciar, mas a recuperação fica indisponível em vez de atribuir um ID por suposição. O perfil original é obrigatório na recuperação. Conversas anteriores sem ID ficam marcadas como desconhecidas; elas podem ser reconectadas enquanto o processo estiver ativo, mas não são retomadas automaticamente depois de encerradas. Nenhum fallback usa `--continue` ou `--last`.
 
 ## Capacidades (8 ferramentas)
 
@@ -35,7 +35,7 @@ O módulo local herdr_bridge.native_sessions prepara Claude com --session-id <UU
 | `list_sessions()` | Lista somente sessões Herdr autorizadas, inclusive as finalizadas |
 | `get_session(session)` | Retorna estado e status reportados pelo Herdr; `unknown` não significa `done` |
 | `read_session(session, lines=60)` | Lê a tela/histórico até 200 linhas, limitadas a 24 mil caracteres |
-| `start_agent(project, agent)` | Reutiliza agente autorizado ou inicia um novo quando não há candidatos, se habilitado |
+| `start_agent(project, agent, new_conversation=false)` | Reconecta ou recupera conversa nativa; nova conversa somente quando solicitada |
 | `send_message(session, message)` | Envia instrução via `hc send`, se o agente em primeiro plano for confirmado |
 | `wait_session(session, seconds=8)` | Aguarda até 15 s por uma mudança; `timeout` é apenas um check-in |
 | `interrupt_session(session)` | Pede interrupção do agente; **desabilitado por padrão** |

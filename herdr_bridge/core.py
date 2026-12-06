@@ -361,7 +361,8 @@ class Bridge:
             "note": "Mensagem entregue ao Herdr, nao comprova conclusao da tarefa. Consulte get_session/read_session.",
         }
 
-    def start_agent(self, project: str, agent: str) -> dict:
+    def start_agent(self, project: str, agent: str, *,
+                    command: list[str] | None = None) -> dict:
         if not self.allow_launch:
             raise BridgeError("Criacao desabilitada em config.json (allow_launch).")
         if project not in self.projects:
@@ -373,12 +374,15 @@ class Bridge:
             raise BridgeError(f"Pasta do projeto nao existe: {root}")
         suffix = secrets.token_hex(3)
         name = f"ab-{project[:12]}-{agent}-{suffix}"[:32]
+        argv = command or self.projects[project]["commands"].get(agent, self.commands[agent])
+        if not isinstance(argv, list) or not argv or any(not isinstance(item, str) or not item for item in argv):
+            raise BridgeError("Comando de agente invalido.")
         params = (
             "run", "--json", "--bg", "--no-parent", "--name", name,
             "--cwd", str(root),
             "--label", "agent_bridge=yes", "--label", f"project={project}",
             "--label", f"agent={agent}",
-            *self.projects[project]["commands"].get(agent, self.commands[agent]),
+            *argv,
         )
         result = _parse_json(self._call(*params, timeout=40), "run")
         # Do not claim it is ready: reported identity may take time to appear.

@@ -7,10 +7,11 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from prompt_toolkit.shortcuts import (
-    input_dialog, message_dialog, radiolist_dialog, yes_no_dialog,
+    checkboxlist_dialog, input_dialog, message_dialog, radiolist_dialog, yes_no_dialog,
 )
 
 from .core import Bridge, BridgeError, _path_is_allowed, run_hc
@@ -19,7 +20,7 @@ from .profiles import discover_profiles, profile_command
 from .browser import browse_directory
 from .lifecycle import (
     open_agent, project_sessions, close_local, remove_finished_local,
-    attach_local, lifecycle_diagnostics,
+    attach_local, lifecycle_diagnostics, close_failed_startup_local,
 )
 
 
@@ -34,6 +35,13 @@ def choose(title, options, text="Selecione uma opção"):
         notice("Nenhum item disponível.")
         return None
     return radiolist_dialog(title=title, text=text, values=options).run()
+
+
+def choose_many(title, options, text="Selecione uma ou mais opções"):
+    if not options:
+        notice("Nenhum item disponível.")
+        return None
+    return checkboxlist_dialog(title=title, text=text, values=options).run()
 
 
 def ask(title, text, default=""):
@@ -217,9 +225,13 @@ def project_panel(path, project):
         options = []
         for agent in spec.get("agents", ["claude", "codex"]):
             count = sum(r["agent"] == agent for r in live)
-            label = (f"Abrir {agent} ({count} ativo(s))" if count
-                     else f"Trabalhar com {agent} (abrir ou iniciar)")
+            label = (f"Continuar {agent} ({count} ativo(s))" if count
+                     else f"Continuar conversa {agent}")
             options.append(("agent:" + agent, label))
+            options.append(("new:" + agent, f"Nova conversa {agent}…"))
+        open_claudes = [r for r in live if r["agent"] == "claude"]
+        if open_claudes:
+            options.append(("close_claude", f"Encerrar Claude aberto(s)… ({len(open_claudes)})"))
         options.extend(("session:" + r["address"],
                         f"{r['agent']} | {r['alias']} | {r['status']}") for r in live)
         if finished:
@@ -232,17 +244,29 @@ def project_panel(path, project):
                         f"{len(finished)} finalizada(s) (ocultas)")
         if not action or action == "back":
             return
-        if action.startswith("agent:"):
-            agent = action.removeprefix("agent:")
-            result = open_agent(bridge, project, agent)
-            if result["action"] == "needs_attention":
-                notice(result["note"])
-                authorize_existing(path, cfg, project=project)
+        if action.startswith(("agent:", "new:")):
+            is_new = action.startswith("new:")
+            agent = action.split(":", 1)[1]
+            if is_new and not confirm(f"Criar uma conversa nova de {agent}?\nAs conversas anteriores serão preservadas."):
                 continue
-            if result["action"] == "started":
-                notice(f"Inicialização solicitada: {result['name']}\n"
-                       "O painel será atualizado. Se a sessão não aparecer, "
-                       "use Associar terminal existente antes de tentar criar outra.")
+            result = open_agent(bridge, project, agent, new_conversation=is_new)
+            if result["action"] == "unavailable" and result.get("failure"):
+                startup_failure_panel(path, project, agent, result)
+                continue
+            if result["action"] in ("created", "recovered", "reconnected", "unavailable"):
+                state_labels = {
+                    "created": "Conversa criada",
+                    "recovered": "Conversa recuperada pelo ID nativo exato",
+                    "reconnected": "Processo reconectado",
+                    "unavailable": "Conversa indisponível",
+                }
+                notice(f"{state_labels[result['action']]}\n"
+                       f"Estado: {result.get('recovery_state', 'unknown')}\n"
+                       f"Terminal: {result.get('session') or 'não identificado'}\n"
+                       f"ID da conversa: {result.get('conversation_id') or 'desconhecido'}\n"
+                       f"{result.get('message', '')}")
+                if result.get("session") and result["action"] in ("created", "recovered", "reconnected"):
+                    session_panel(path, result["session"])
                 continue
             candidates = result["sessions"]
             if len(candidates) == 1:
@@ -261,10 +285,142 @@ def project_panel(path, project):
             ])
             if address:
                 session_panel(path, address)
+        elif action == "close_claude":
+            close_claude_panel(path, project)
         elif action == "authorize":
             authorize_existing(path, cfg, project=project)
         elif action == "profile":
             configure_profile(path, cfg, project=project)
+
+
+def close_claude_panel(path, project):
+    """Select and close authorized live Claude terminals in this project."""
+    bridge = Bridge(path)
+    candidates = [row for row in bridge.list_sessions()
+                  if row["project"] == project and row["agent"] == "claude"
+                  and row["state"] == "live"]
+    if not candidates:
+        notice("Não há sessões Claude ativas neste projeto.")
+        return
+    selected = choose_many("Claude abertos", [
+        ("__all__", f"Todos os Claude ativos ({len(candidates)})"),
+        *((row["address"], f"{row['alias']} | {row['status']} | {row['address']}")
+          for row in candidates),
+    ], "Marque um ou mais terminais; escolha Todos para selecionar todos.")
+    if not selected:
+        return
+    selected = set(selected)
+    addresses = ({row["address"] for row in candidates}
+                 if "__all__" in selected else selected)
+    chosen = [row for row in candidates if row["address"] in addresses]
+    if not chosen:
+        return
+    names = "\n".join(f"• {row['alias']} ({row['address']})" for row in chosen)
+    if not confirm(f"Encerrar {len(chosen)} terminal(is) Claude?\n{names}\n"
+                   "O processo será terminado. Trabalho não salvo pode ser perdido."):
+        return
+    results = []
+    for row in chosen:
+        try:
+            close_local(bridge, row["address"], row.get("name"))
+            results.append(f"Encerramento solicitado: {row['alias']} ({row['address']})")
+        except BridgeError as exc:
+            results.append(f"Não encerrado: {row['alias']} ({row['address']}) — {exc}")
+    notice("\n".join(results), title="Encerramento de Claude")
+
+
+def startup_failure_panel(path, project, agent, result):
+    """Show sanitized startup evidence and offer only identity-safe recovery."""
+    failure = result.get("failure") or {}
+    address = failure.get("terminal") or result.get("session")
+    terminal_name = failure.get("terminal_name") or result.get("name")
+    while True:
+        code = failure.get("exit_code")
+        code_text = str(code) if isinstance(code, int) else "não informado pelo Herdr"
+        brief = (f"Inicialização indisponível\nCódigo de saída: {code_text}\n"
+                 f"Motivo provável: {failure.get('probable_reason') or result.get('message', 'Não identificado')}\n"
+                 f"Terminal: {address or 'não identificado'}")
+        if failure.get("reason") == "returned_to_shell" and not result.get("retry_safe"):
+            brief += ("\nO shell do terminal ainda está aberto. Encerre-o nesta tela; "
+                      "depois escolha Continuar conversa para repetir com o mesmo ID e perfil.")
+        options = [("details", "Ver detalhes do erro original")]
+        shell_retry = (failure.get("reason") == "returned_to_shell"
+                       and agent == "claude" and bool(result.get("conversation_id")))
+        if result.get("retry_safe") or shell_retry:
+            label = ("Encerrar shell falho e tentar novamente…" if shell_retry
+                     else "Tentar novamente com segurança (mesmo ID e perfil)")
+            options.append(("retry", label))
+        if address:
+            try:
+                bridge = Bridge(path)
+                info = bridge.get_session(address)
+                if info.get("state") == "finished":
+                    options.append(("remove", "Remover terminal finalizado"))
+                elif info.get("state") == "live":
+                    options.append(("close", "Encerrar terminal falho…"))
+            except BridgeError:
+                pass
+        options.append(("back", "Voltar ao projeto"))
+        selected = choose("Falha ao iniciar agente", options, brief)
+        if not selected or selected == "back":
+            return
+        if selected == "details":
+            notice(f"Código de saída: {code_text}\nMotivo provável: {failure.get('probable_reason', 'não identificado')}\n"
+                   f"Motivo técnico: {failure.get('reason', result.get('recovery_state', 'desconhecido'))}\n\n"
+                   f"Saída original (segredos e caminhos pessoais ocultados):\n"
+                   f"{failure.get('message') or result.get('message', 'Sem saída disponível.')}",
+                   title="Detalhes da inicialização")
+        elif selected == "retry":
+            bridge = Bridge(path)
+            if shell_retry:
+                if not confirm("Claude já retornou ao shell. Encerrar esse terminal e repetir "
+                               "com o mesmo ID e perfil?\nO terminal será encerrado após revalidar "
+                               "que o primeiro plano é um shell."):
+                    continue
+                try:
+                    close_failed_startup_local(bridge, address, terminal_name)
+                except BridgeError as exc:
+                    notice(str(exc), title="Retry cancelado")
+                    return
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        current = next((row for row in bridge._ls()
+                                        if row.get("address") == address), None)
+                    except BridgeError:
+                        current = None
+                    if current is None or current.get("state") == "finished":
+                        break
+                    time.sleep(0.1)
+                else:
+                    notice("O terminal ainda não confirmou o encerramento. A conversa não foi repetida.",
+                           title="Retry adiado")
+                    return
+            retried = open_agent(bridge, project, agent, retry_failed=True)
+            if retried.get("action") == "unavailable" and retried.get("failure"):
+                result = retried
+                failure = retried["failure"]
+                address = failure.get("terminal") or retried.get("session")
+                terminal_name = failure.get("terminal_name") or retried.get("name")
+                continue
+            notice(f"{ 'Conversa iniciada' if retried.get('action') == 'created' else 'Retry indisponível'}\n"
+                   f"Estado: {retried.get('recovery_state', 'unknown')}\n"
+                   f"Terminal: {retried.get('session') or 'não identificado'}\n"
+                   f"{retried.get('message', '')}")
+            if retried.get("action") == "created" and retried.get("session"):
+                session_panel(path, retried["session"])
+            return
+        elif selected in ("remove", "close"):
+            if not confirm("Confirmar tratamento do terminal associado à falha?\n"
+                           "A operação revalida o identificador e o estado antes de agir."):
+                continue
+            bridge = Bridge(path)
+            if selected == "remove":
+                remove_finished_local(bridge, address, terminal_name)
+            else:
+                close_local(bridge, address, terminal_name)
+            notice("Tratamento solicitado. A conversa registrada permanece preservada.")
+            return
 
 
 def authorize_existing(path, cfg, project=None):
@@ -330,9 +486,6 @@ def session_panel(path, address):
             if action == "attach" and not confirm("Abrir terminal para interação humana direta?\n"
                                                    "Aprovações ficam sob sua responsabilidade."):
                 continue
-            args = [bridge.hc, "attach"]
-            if action == "observe":
-                args.append("--observe")
             # This is local human interaction, never a remote MCP tool.
             attach_local(bridge, address, observe=action == "observe")
         elif action == "status":

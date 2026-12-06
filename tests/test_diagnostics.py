@@ -9,6 +9,7 @@ from herdr_bridge.native_sessions import (
     extract_claude_session_id, extract_codex_session_id, recovery_command,
     new_claude_session, ConversationStore,
 )
+from herdr_bridge.profiles import profile_command
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -75,6 +76,18 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(command, ["claude", "--session-id", session_id])
         self.assertEqual(len(session_id), 36)
 
+    def test_claude_windows_profile_quotes_explicit_session_arguments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / ".claude-hv"
+            profile.mkdir()
+            command = profile_command(
+                "claude", profile, windows=True,
+                cli_args=["--session-id", "123e4567-e89b-42d3-a456-426614174000"],
+            )
+            self.assertIn("$env:CLAUDE_CONFIG_DIR =", command[-1])
+            self.assertIn("& claude '--session-id' '123e4567-e89b-42d3-a456-426614174000'", command[-1])
+            self.assertTrue(command[-1].endswith("exit $LASTEXITCODE"))
+
     def test_conversation_store_persists_metadata_and_rejects_profile_change(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -91,6 +104,21 @@ class DiagnosticsTests(unittest.TestCase):
             other_profile.mkdir()
             with self.assertRaisesRegex(ValueError, "different auth profile"):
                 store.get("demo", "claude", other_profile)
+
+    def test_legacy_store_preserves_only_explicit_valid_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "conversations.json"
+            valid_id = "123e4567-e89b-42d3-a456-426614174000"
+            path.write_text(json.dumps({
+                "demo:claude": {"project": "demo", "agent": "claude",
+                                "session_id": valid_id, "cwd": str(root), "profile": "default"},
+                "demo:codex": {"project": "demo", "agent": "codex", "cwd": str(root)},
+            }), encoding="utf-8")
+            store = ConversationStore(root / "config.json")
+            self.assertEqual(store.get("demo", "claude")["session_id"], valid_id)
+            records = store.records("demo")
+            self.assertIsNone(next(row for row in records if row["agent"] == "codex")["session_id"])
 
 
 if __name__ == "__main__":

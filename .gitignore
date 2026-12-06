@@ -3,6 +3,8 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 config.json
+conversations.json
+lifecycle.jsonl
 .env
 
 *.egg-info/

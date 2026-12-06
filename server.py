@@ -43,9 +43,10 @@ def read_session(session: str, lines: int = 60) -> dict:
 
 
 @mcp.tool()
-def start_agent(project: str, agent: str) -> dict:
-    """Reuse an existing authorized agent or start one if none exists. If multiple exist, select a returned session; if needs_attention, resolve locally."""
-    return open_agent(get_bridge(), project, agent)
+def start_agent(project: str, agent: str, new_conversation: bool = False) -> dict:
+    """Reconnect or exactly resume the saved conversation; set new_conversation=true to create another."""
+    return open_agent(get_bridge(), project, agent,
+                      new_conversation=new_conversation)
 
 
 @mcp.tool()
