@@ -15,7 +15,7 @@ from pathlib import Path
 from .audit import LifecycleAudit, profile_label, safe_snapshot
 from .core import (
     Bridge, BridgeError, _agent, _clean_screen, _foreground_is_shell,
-    _path_is_allowed, _state,
+    _is_local_address, _path_is_allowed, _state,
 )
 from .native_sessions import (
     ConversationStore, codex_session_files, effective_profile,
@@ -89,7 +89,7 @@ def _profiled_command(agent: str, configured: list[str], native_args: list[str],
 def _launched_address(bridge: Bridge, launch: dict) -> str | None:
     result = launch.get("result")
     address = result.get("address") if isinstance(result, dict) else None
-    if isinstance(address, str) and re.fullmatch(r"t[0-9]+", address):
+    if _is_local_address(address):
         return address
     name = launch.get("name")
     try:

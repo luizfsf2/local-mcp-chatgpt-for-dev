@@ -179,6 +179,26 @@ class BridgeTests(unittest.TestCase):
                                     foreground={'name': 'powershell.exe'})
         self.assertFalse(self.bridge.get_session('t1')['can_send'])
 
+    def test_alphanumeric_local_address_is_authorized(self):
+        self.fake.summary_only = True
+        self.fake.entries[0] = dict(self.good, address='t1d', name='claude-hv')
+        self.assertEqual(self.bridge.list_sessions()[0]['address'], 't1d')
+        self.assertTrue(self.bridge.get_session('claude-hv')['can_send'])
+        self.assertEqual(self.bridge.read_session('t1d')['session'], 't1d')
+        self.assertTrue(self.bridge.send_message('t1d', 'Oi')['accepted_by_hc'])
+        self.assertEqual(self.fake.calls[-1][1], ['send', '--json', 't1d', 'Oi'])
+
+    def test_alphanumeric_address_requires_project_and_authorization(self):
+        for overrides in ({'cwd': str(self.elsewhere)}, {'labels': {}}):
+            self.fake.entries[0] = dict(self.good, address='t1d', **overrides)
+            self.assertEqual(self.bridge.list_sessions(), [])
+            with self.assertRaises(BridgeError):
+                self.bridge.read_session('t1d')
+
+    def test_remote_alphanumeric_address_is_not_authorized(self):
+        self.fake.entries[0] = dict(self.good, address='remote/t1d')
+        self.assertEqual(self.bridge.list_sessions(), [])
+
     def test_remote_address_is_not_authorized(self):
         self.fake.entries[0] = dict(self.good, address='remote/t1')
         self.assertEqual(self.bridge.list_sessions(), [])

@@ -19,6 +19,14 @@ class BridgeError(RuntimeError):
     """An operation was denied or Herdr could not complete it."""
 
 
+# Herdr Core terminal IDs use a leading nonzero digit and a 30-symbol alphabet.
+_LOCAL_ADDRESS = re.compile(r"t[1-9][0-9bcdfghjkmnpqrstvwxyz]*")
+
+
+def _is_local_address(address: object) -> bool:
+    return isinstance(address, str) and _LOCAL_ADDRESS.fullmatch(address) is not None
+
+
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _OSC = re.compile(r"\x1b\].*?(?:\x07|\x1b\\)", re.S)
@@ -241,7 +249,7 @@ class Bridge:
     def _admission(self, rec: dict) -> dict | None:
         """Both explicit local authorization and filesystem scope are required."""
         address, name = rec.get("address"), rec.get("name")
-        if not isinstance(address, str) or not re.fullmatch(r"t[0-9]+", address):
+        if not _is_local_address(address):
             return None  # Local Core only; never authorize a remote machine address.
         for alias, spec in self.attached.items():
             if spec["terminal"] in (address, name):
@@ -264,7 +272,7 @@ class Bridge:
         allowed: list[dict] = []
         for rec in self._ls():
             address = rec.get("address")
-            if not isinstance(address, str) or not re.fullmatch(r"t[0-9]+", address):
+            if not _is_local_address(address):
                 continue
             if not any(_path_is_allowed(rec.get("cwd"), p["path"]) for p in self.projects.values()):
                 continue
