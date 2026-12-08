@@ -37,6 +37,12 @@ class FakeHC:
             wanted = args[-1]
             rec = next((v for v in self.entries if v['address'] == wanted), None)
             return json.dumps({'terminal': rec})
+        if op == 'label':
+            entry = next(v for v in self.entries if v['address'] == args[1])
+            for item in args[2:]:
+                key, value = item.split('=', 1)
+                entry.setdefault('labels', {})[key] = value
+            return json.dumps({'ok': True})
         if op == 'read':
             return self.read_output
         if op in ('send', 'interrupt', 'wait', 'run', 'kill', 'rm'):
@@ -281,6 +287,65 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(str(self.project), args)
         self.assertIn('agent_bridge=yes', args)
         self.assertNotIn('--force', args)
+
+    def test_launch_labels_group_by_worktree_and_use_unique_tabs(self):
+        self.cfg['projects']['alias'] = dict(self.cfg['projects']['demo'])
+        self.reload()
+        placements = []
+        for project, agent in [('demo', 'claude'), ('alias', 'codex')]:
+            self.bridge.start_agent(project, agent)
+            args = self.fake.calls[-1][1]
+            placements.append({v.split('=', 1)[0]: v.split('=', 1)[1]
+                               for v in args if v.startswith(('herdr.space=', 'herdr.tab='))})
+        self.assertEqual(placements[0]['herdr.space'], placements[1]['herdr.space'])
+        self.assertNotEqual(placements[0]['herdr.tab'], placements[1]['herdr.tab'])
+
+    def test_launch_uses_configured_app_space(self):
+        self.cfg['projects']['demo']['herdr_space'] = 'existing-space'
+        self.reload()
+        self.bridge.start_agent('demo', 'claude')
+        self.assertIn('herdr.space=existing-space', self.fake.calls[-1][1])
+
+    def test_invalid_app_space_rejected(self):
+        self.cfg['projects']['demo']['herdr_space'] = 'remote/space'
+        with self.assertRaises(BridgeError):
+            self.reload()
+
+    def test_show_in_app_labels_existing_without_launch_and_is_idempotent(self):
+        outcome = self.bridge.show_in_herdr_app('t1')
+        self.assertEqual(outcome['action'], 'labeled')
+        self.assertEqual(self.good['labels']['herdr.space'], outcome['herdr_space'])
+        self.assertEqual(self.good['labels']['herdr.tab'], outcome['herdr_tab'])
+        self.assertEqual(self.bridge.show_in_herdr_app('t1')['action'], 'already_labeled')
+        self.assertEqual(sum(args[0] == 'label' for _, args, _ in self.fake.calls), 1)
+        self.assertFalse(any(args[0] in ('run', 'kill', 'rm') for _, args, _ in self.fake.calls))
+
+    def test_show_in_app_preserves_existing_space_and_tab(self):
+        self.good['labels'].update({'herdr.space': 'other-space', 'herdr.tab': 'other-tab'})
+        result = self.bridge.show_in_herdr_app('t1')
+        self.assertEqual(result['herdr_space'], 'other-space')
+        self.assertEqual(result['herdr_tab'], 'other-tab')
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
+
+    def test_show_in_app_preserves_legacy_space_only(self):
+        self.good['labels']['herdr.space'] = 'existing-space'
+        self.assertEqual(self.bridge.show_in_herdr_app('t1')['action'], 'already_labeled')
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
+
+    def test_show_in_app_rejects_unauthorized_finished_and_shell(self):
+        for overrides in ({'labels': {}}, {'state': 'finished'},
+                          {'foreground': {'name': 'powershell.exe'}}):
+            self.fake.entries[0] = dict(self.good, **overrides)
+            with self.assertRaises(BridgeError):
+                self.bridge.show_in_herdr_app('t1')
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
+
+    def test_show_in_app_requires_launch_permission(self):
+        self.cfg['allow_launch'] = False
+        self.reload()
+        with self.assertRaises(BridgeError):
+            self.bridge.show_in_herdr_app('t1')
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
 
     def test_start_denies_unknown_agent_or_project(self):
         for name, agent in [('demo', 'bash'), ('other', 'claude')]:

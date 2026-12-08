@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -202,7 +203,12 @@ class Bridge:
                     not isinstance(x, str) or not x for x in argv
                 ):
                     raise BridgeError(f"Comando de agente invalido no projeto {name}: {agent}.")
-            self.projects[name] = {"path": root, "agents": agents, "commands": overrides}
+            space = spec.get("herdr_space")
+            if space is not None and (not isinstance(space, str) or
+                                      not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", space)):
+                raise BridgeError(f"herdr_space invalido no projeto {name}.")
+            self.projects[name] = {"path": root, "agents": agents, "commands": overrides,
+                                   "herdr_space": space}
         self.attached = config.get("attached_sessions", {})
         if not isinstance(self.attached, dict):
             raise BridgeError("attached_sessions deve ser objeto.")
@@ -369,6 +375,49 @@ class Bridge:
             "note": "Mensagem entregue ao Herdr, nao comprova conclusao da tarefa. Consulte get_session/read_session.",
         }
 
+    def _app_space(self, project: str) -> str:
+        info = self.projects[project]
+        # Identical worktree paths share a space unless explicitly configured.
+        return info["herdr_space"] or str(uuid.uuid5(
+            uuid.NAMESPACE_URL, "herdr-agent-bridge:" + os.path.normcase(str(info["path"]))))
+
+    def show_in_herdr_app(self, session: str) -> dict:
+        """Adopt an authorized live agent without moving an existing App pane."""
+        if not self.allow_launch:
+            raise BridgeError("Adocao desabilitada em config.json (allow_launch).")
+        permit, rec = self._authorize(session)
+        if (_state(rec) != "live" or _agent(rec) != permit["agent"]
+                or _foreground_is_shell(rec)):
+            raise BridgeError("Agente ativo nao confirmado; adocao cancelada.")
+        labels = rec.get("labels")
+        if not isinstance(labels, dict):
+            raise BridgeError("Labels da sessao nao verificadas; adocao cancelada.")
+        space = labels.get("herdr.space")
+        tab = labels.get("herdr.tab")
+        if isinstance(space, str) and space:
+            # Space-only terminals can already be displayed by Herdr App.
+            # Never overwrite existing placement, including legacy labels.
+            return {"session": permit["address"], "action": "already_labeled",
+                    "herdr_space": space, "herdr_tab": tab}
+        space = self._app_space(permit["project"])
+        updates = [f"herdr.space={space}"]
+        if not isinstance(tab, str) or not tab:
+            tab = str(uuid.uuid4())
+            updates.append(f"herdr.tab={tab}")
+        self._call("label", permit["address"], *updates, timeout=30)
+        current = self._get(permit["address"])
+        renewed = self._admission(current)
+        if (not renewed or renewed["project"] != permit["project"]
+                or renewed["agent"] != permit["agent"]):
+            raise BridgeError("Autorizacao mudou durante a adocao; confira localmente.")
+        actual = current.get("labels")
+        if (not isinstance(actual, dict) or actual.get("herdr.space") != space
+                or actual.get("herdr.tab") != tab):
+            raise BridgeError("Labels nao confirmadas; confira o Herdr App antes de repetir.")
+        return {"session": permit["address"], "action": "labeled",
+                "herdr_space": space, "herdr_tab": tab,
+                "note": "Labels confirmadas no Core; confirme a exibicao no Herdr App."}
+
     def start_agent(self, project: str, agent: str, *,
                     command: list[str] | None = None) -> dict:
         if not self.allow_launch:
@@ -390,6 +439,8 @@ class Bridge:
             "--cwd", str(root),
             "--label", "agent_bridge=yes", "--label", f"project={project}",
             "--label", f"agent={agent}",
+            "--label", f"herdr.space={self._app_space(project)}",
+            "--label", f"herdr.tab={uuid.uuid4()}",
             *argv,
         )
         result = _parse_json(self._call(*params, timeout=40), "run")
