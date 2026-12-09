@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - refactor/v0.5-phase-00
+      - hotfix/v0.5-phase-00-submit
   workflow_dispatch:
 permissions:
   contents: read
