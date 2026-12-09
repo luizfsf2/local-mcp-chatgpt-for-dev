@@ -326,7 +326,7 @@ class BridgeTests(unittest.TestCase):
         _, args, _ = self.fake.calls[-1]
         self.assertEqual(args[0:4], ['run', '--json', '--bg', '--no-parent'])
         self.assertEqual(args[-1], 'codex')
-        self.assertIn(str(self.project), args)
+        self.assertEqual(args[args.index('--cwd') + 1], str(self.project.resolve()))
         self.assertIn('agent_bridge=yes', args)
         self.assertNotIn('--force', args)
 
