@@ -6,12 +6,15 @@ implementation targets Herdr Core (`hc`), not the separate Herdr TUI runtime.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import secrets
 import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -36,6 +39,74 @@ _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]")
 MAX_MESSAGE = 8000
 MAX_SCREEN = 24000
 MAX_LINES = 200
+
+# Process-local, short-lived, single-use capability; never persisted or logged.
+_SUBMIT_LOCK = threading.RLock()
+_PENDING_SUBMISSIONS: dict[tuple[str, str], dict] = {}
+_SUBMIT_TTL = 60.0
+_EMPTY_CODEX_PROMPT = "› Ask Codex to do anything"
+
+
+def _submission_identity(rec: dict) -> tuple | None:
+    """Positive foreground evidence; OSC app name alone is not enough."""
+    fg = rec.get("foreground")
+    if not isinstance(fg, dict) or not isinstance(fg.get("name"), str):
+        return None
+    name = fg["name"].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name not in ("codex", "codex.exe"):
+        return None
+    numbers = (fg.get("pid"), rec.get("created_ms"), rec.get("turn"), rec.get("status_ms"))
+    if any(type(x) is not int or x < 0 for x in numbers) or numbers[0] == 0:
+        return None
+    if _state(rec) != "live" or _agent(rec) != "codex" or _status(rec) != "idle":
+        return None
+    status = rec.get("status")
+    if not isinstance(status, dict) or status.get("kind") not in (None, ""):
+        return None
+    if rec.get("screen") != "exact" or rec.get("reported") is not True:
+        return None
+    return (rec.get("address"), rec.get("name"), rec.get("cwd"), *numbers)
+
+
+def _submission_lines(raw: str) -> tuple[str, ...] | None:
+    # No scrollback; fail closed on oversized or incomplete snapshots.
+    if len(raw) > MAX_SCREEN or "[hc]" in raw:
+        return None
+    lines = tuple(line.rstrip() for line in _clean_screen(raw).splitlines() if line.strip())
+    return lines or None
+
+
+def _composer_index(lines: tuple[str, ...]) -> int | None:
+    # Exact known Codex placeholder with a context footer below. Other layouts
+    # (including Claude and permission menus) are not supported by this fallback.
+    if lines.count(_EMPTY_CODEX_PROMPT) != 1:
+        return None
+    index = lines.index(_EMPTY_CODEX_PROMPT)
+    if index + 1 >= len(lines) or not lines[index + 1].lstrip().startswith("Context "):
+        return None
+    if any(line.lstrip().startswith("›") for line in lines[index + 1:]):
+        return None
+    return index
+
+
+def _draft_match(before: tuple[str, ...], after: tuple[str, ...], message: str) -> str | None:
+    index = _composer_index(before)
+    if index is None or len(before) != len(after):
+        return None
+    if before[:index] != after[:index] or before[index + 1:] != after[index + 1:]:
+        return None
+    # Exact visible, single-line natural-language input only for automatic Enter.
+    if message == message.strip() and "\n" not in message and after[index] == "› " + message:
+        return "visible"
+    # Opaque paste is not content verification. Only an explicit local opt-in
+    # can make it eligible for a separate, non-automatic send_key call.
+    if after[index] == f"› [Pasted Content {len(message)} chars]":
+        return "opaque"
+    return None
+
+
+def _screen_digest(lines: tuple[str, ...]) -> str:
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def run_hc(executable: str, args: list[str], timeout: float = 30) -> str:
@@ -234,6 +305,9 @@ class Bridge:
         self.allow_launch = config.get("allow_launch", False) is True
         self.allow_send = config.get("allow_send", False) is True
         self.allow_interrupt = config.get("allow_interrupt", False) is True
+        self.allow_submit_keys = config.get("allow_submit_keys", False) is True
+        self.auto_submit_pending = config.get("auto_submit_pending", False) is True
+        self.allow_opaque_submit = config.get("allow_opaque_submit", False) is True
 
     def _call(self, *args: str, timeout: float = 30) -> str:
         return self.runner(self.hc, list(args), timeout)
@@ -360,7 +434,33 @@ class Bridge:
             "note": "Saida de terminal, nao eventos de ferramentas. Pode estar incompleta quando ocupado.",
         }
 
+    def _submission_snapshot(self, session: str) -> tuple | None:
+        permit, rec = self._authorize(session, for_write=True)
+        identity = _submission_identity(rec)
+        if permit["agent"] != "codex" or identity is None:
+            return None
+        raw = self._call("read", "--lines", "0", permit["address"], timeout=5)
+        lines = _submission_lines(raw)
+        if lines is None:
+            return None
+        # A second fresh record brackets the screen read.
+        p2, r2 = self._authorize(permit["address"], for_write=True)
+        if p2["project"] != permit["project"] or _submission_identity(r2) != identity:
+            return None
+        return (permit["project"], identity, lines)
+
+    def _submission_audit(self, address: str, outcome: str) -> None:
+        from .audit import LifecycleAudit
+        LifecycleAudit(self.path).write("restricted_submit", terminal=address, outcome=outcome)
+
+    def _pending_key(self, address: str) -> tuple[str, str]:
+        return (str(self.path.resolve()), address)
+
     def send_message(self, session: str, message: str) -> dict:
+        with _SUBMIT_LOCK:
+            return self._send_message_locked(session, message)
+
+    def _send_message_locked(self, session: str, message: str) -> dict:
         if not self.allow_send:
             raise BridgeError("Envio desabilitado em config.json (allow_send).")
         if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE:
@@ -368,17 +468,132 @@ class Bridge:
         permit, rec = self._authorize(session, for_write=True)
         if self.allow_launch:
             self._ensure_herdr_app(permit["address"])
-            # Adoption is a separate CLI operation; revalidate before sending.
             permit, rec = self._authorize(session, for_write=True)
-        # Herdr itself also denies blocked sessions; --force is never used.
-        result = _parse_json(self._call("send", "--json", permit["address"], message, timeout=100), "send")
-        return {
+        address = permit["address"]
+        now = time.monotonic()
+        for k, pending in list(_PENDING_SUBMISSIONS.items()):
+            if pending["expires"] <= now:
+                _PENDING_SUBMISSIONS.pop(k, None)
+        # Never issue another send over a known pending draft.
+        if self._pending_key(address) in _PENDING_SUBMISSIONS:
+            raise BridgeError("Ha uma submissao pendente; conclua ou confira localmente antes de reenviar.")
+        before = None
+        # The original send path remains available. The optional fallback only
+        # supports explicitly recognized natural-language Codex composer input.
+        eligible = (
+            self.allow_submit_keys and permit["agent"] == "codex"
+            and _submission_identity(rec) is not None
+            and not message.lstrip().startswith(("/", "!", "\\"))
+            and not any((ord(ch) < 32 and ch != "\n") or ord(ch) == 127 for ch in message)
+            and message != _EMPTY_CODEX_PROMPT.removeprefix("› ")
+            and not message.startswith("[Pasted Content ")
+        )
+        if eligible:
+            before = self._submission_snapshot(address)
+            if before is None or _composer_index(before[2]) is None:
+                raise BridgeError("Composer Codex nao confirmado vazio; confira localmente. Nenhuma mensagem enviada.")
+        args = ("send", "--json", "--if", "idle", address, message) if before else ("send", "--json", address, message)
+        # hc send itself attempts Enter. Never force or repeat a failed send.
+        result = _parse_json(self._call(*args, timeout=90), "send")
+        output = {
             "accepted_by_hc": True,
-            "session": permit["address"],
+            "session": address,
             "previous_status": _status(rec),
             "response": result,
-            "note": "Mensagem entregue ao Herdr, nao comprova conclusao da tarefa. Consulte get_session/read_session.",
+            "submission_state": "unconfirmed",
+            "note": "Aceite do Herdr nao comprova inicio nem conclusao da tarefa.",
         }
+        if isinstance(result, dict) and result.get("started") is True:
+            output["submission_state"] = "started"
+            return output
+        if not isinstance(result, dict) or result.get("started") is not False:
+            return output
+        output["submission_state"] = "manual_required"
+        if before is None or result.get("status") != "idle":
+            return output
+        # identity tuple: address, name, cwd, foreground pid, created_ms, turn, status_ms
+        if type(result.get("turn")) is not int or result["turn"] != before[1][5]:
+            return output
+        try:
+            after = self._submission_snapshot(address)
+        except (BridgeError, OSError):
+            return output
+        if after is None or before[:2] != after[:2]:
+            return output
+        kind = _draft_match(before[2], after[2], message)
+        if kind is None or (kind == "opaque" and not self.allow_opaque_submit):
+            return output
+        if len(_PENDING_SUBMISSIONS) >= 128:
+            return output
+        token = secrets.token_urlsafe(24)
+        _PENDING_SUBMISSIONS[self._pending_key(address)] = {
+            "token": token, "project": after[0], "identity": after[1],
+            "digest": _screen_digest(after[2]), "kind": kind,
+            "expires": time.monotonic() + _SUBMIT_TTL,
+        }
+        output.update(submission_state="pending", submission_id=token, draft_evidence=kind)
+        self._submission_audit(address, "pending_" + kind)
+        if kind == "visible" and self.auto_submit_pending:
+            output.pop("submission_id")
+            output.update(self._submit_pending(address, token, automatic=True))
+        return output
+
+    def send_key(self, session: str, key: str, submission_id: str) -> dict:
+        """Single-use Enter for a fresh, bridge-generated Codex draft only."""
+        if key != "enter":
+            raise BridgeError("Somente enter e permitido para submissao pendente.")
+        with _SUBMIT_LOCK:
+            if not self.allow_send or not self.allow_submit_keys:
+                raise BridgeError("Teclas de submissao desabilitadas na configuracao local.")
+            permit, _ = self._authorize(session, for_write=True)
+            return self._submit_pending(permit["address"], submission_id, automatic=False)
+
+    def _submit_pending(self, address: str, token: str, *, automatic: bool) -> dict:
+        key = self._pending_key(address)
+        pending = _PENDING_SUBMISSIONS.get(key)
+        if (pending is None or not isinstance(token, str) or not token.isascii()
+                or not secrets.compare_digest(token, pending["token"])):
+            raise BridgeError("Submissao pendente nao identificada; nenhuma tecla enviada.")
+        # Consume before any I/O: no replay or retry even on timeout.
+        _PENDING_SUBMISSIONS.pop(key)
+        outcome = {"submission_state": "manual_required", "key_sent": False}
+        try:
+            fresh = Bridge(self.path, self.runner)
+            if not fresh.allow_send or not fresh.allow_submit_keys:
+                raise BridgeError("Autorizacao revogada.")
+            if automatic and (not fresh.auto_submit_pending or pending["kind"] != "visible"):
+                raise BridgeError("Submissao automatica desabilitada.")
+            if pending["kind"] == "opaque" and not fresh.allow_opaque_submit:
+                raise BridgeError("Submissao de colagem opaca desabilitada.")
+            if time.monotonic() >= pending["expires"]:
+                raise BridgeError("Submissao expirada.")
+            snapshot = fresh._submission_snapshot(address)
+            if (snapshot is None or snapshot[:2] != (pending["project"], pending["identity"])
+                    or _screen_digest(snapshot[2]) != pending["digest"]):
+                raise BridgeError("Composer ou identidade mudou.")
+            # Last authorization and opt-in reload immediately before the key.
+            latest = Bridge(self.path, self.runner)
+            p, r = latest._authorize(address, for_write=True)
+            if (not latest.allow_send or not latest.allow_submit_keys
+                    or (automatic and not latest.auto_submit_pending)
+                    or (pending["kind"] == "opaque" and not latest.allow_opaque_submit)
+                    or p["project"] != pending["project"]
+                    or _submission_identity(r) != pending["identity"]
+                    or time.monotonic() >= pending["expires"]):
+                raise BridgeError("Precondicoes mudaram.")
+        except (BridgeError, OSError):
+            self._submission_audit(address, "denied")
+            return outcome
+        # hc keys has no atomic compare-and-submit precondition. A human or
+        # process can still change the screen after validation. Local opt-in
+        # required; no claim that these checks are a security boundary.
+        try:
+            latest._call("keys", "--json", address, "enter", timeout=5)
+        except (BridgeError, OSError):
+            self._submission_audit(address, "key_outcome_unknown")
+            return {"submission_state": "key_outcome_unknown", "key_sent": None}
+        self._submission_audit(address, "key_sent_unconfirmed")
+        return {"submission_state": "key_sent_unconfirmed", "key_sent": True}
 
     def _app_space(self, project: str) -> str:
         info = self.projects[project]
