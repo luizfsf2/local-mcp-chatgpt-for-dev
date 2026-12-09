@@ -19,5 +19,8 @@
   },
   "allow_launch": true,
   "allow_send": true,
-  "allow_interrupt": false
+  "allow_interrupt": false,
+  "allow_submit_keys": false,
+  "auto_submit_pending": false,
+  "allow_opaque_submit": false
 }
