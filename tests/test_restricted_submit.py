@@ -1,0 +1,268 @@
+"""Regression tests for the opt-in, one-shot Codex composer fallback."""
+import ast
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from herdr_bridge import Bridge, BridgeError
+from herdr_bridge.core import _PENDING_SUBMISSIONS
+from test_bridge import FakeHC
+
+
+EMPTY = "Codex banner\n\n› Ask Codex to do anything\n  Context 0% used · monthly 50% left\n"
+
+
+class SubmitHC(FakeHC):
+    def __init__(self, record):
+        super().__init__([record])
+        self.read_output = EMPTY
+        self.send_result = {"started": False, "status": "idle", "turn": 4}
+        self.after_send = None
+        self.fail_key = False
+        self.opaque = False
+
+    def __call__(self, executable, args, timeout):
+        if args[0] == "send":
+            self.calls.append((executable, args, timeout))
+            msg = args[-1]
+            prompt = f"[Pasted Content {len(msg)} chars]" if self.opaque else msg
+            self.read_output = EMPTY.replace("Ask Codex to do anything", prompt)
+            if self.after_send:
+                self.after_send()
+            return json.dumps(self.send_result)
+        if args[0] == "keys":
+            self.calls.append((executable, args, timeout))
+            if self.fail_key:
+                raise BridgeError("simulated unknown key outcome")
+            return "{}"
+        return super().__call__(executable, args, timeout)
+
+
+class RestrictedSubmitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.config = self.root / "config.json"
+        self.cfg = {
+            "projects": {"demo": {"path": str(self.repo), "agents": ["codex"]}},
+            "allow_send": True, "allow_launch": False,
+            "allow_submit_keys": True,
+        }
+        self.record = {
+            "address": "t1", "name": "ab-demo-codex",
+            "state": "live", "cwd": str(self.repo),
+            "status": {"app": "codex", "state": "idle"},
+            "foreground": {"name": "codex.exe", "pid": 1234},
+            "turn": 4, "created_ms": 100, "status_ms": 200,
+            "screen": "exact", "reported": True,
+            "labels": {"agent_bridge": "yes", "project": "demo", "agent": "codex"},
+        }
+        self.fake = SubmitHC(self.record)
+        self.reload()
+        self.addCleanup(self.clear_pending)
+
+    def clear_pending(self):
+        _PENDING_SUBMISSIONS.pop((str(self.config.resolve()), "t1"), None)
+
+    def reload(self):
+        self.config.write_text(json.dumps(self.cfg), encoding="utf-8")
+        self.bridge = Bridge(self.config, self.fake)
+
+    def operations(self, name):
+        return [args for _, args, _ in self.fake.calls if args[0] == name]
+
+    def pending(self):
+        result = self.bridge.send_message("t1", "Review this test")
+        self.assertEqual(result["submission_state"], "pending")
+        return result["submission_id"]
+
+    def test_default_off_never_reads_or_sends_key(self):
+        self.cfg.pop("allow_submit_keys")
+        self.reload()
+        self.assertEqual(self.bridge.send_message("t1", "Review this test")["submission_state"], "manual_required")
+        self.assertFalse(self.operations("read"))
+        self.assertFalse(self.operations("keys"))
+        self.assertEqual(self.operations("send"), [["send", "--json", "t1", "Review this test"]])
+
+    def test_started_true_no_extra_enter(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.send_result["started"] = True
+        self.assertEqual(self.bridge.send_message("t1", "Review this test")["submission_state"], "started")
+        self.assertFalse(self.operations("keys"))
+
+    def test_auto_visible_uses_one_enter_without_claiming_start(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assertEqual(r["submission_state"], "key_sent_unconfirmed")
+        self.assertTrue(r["key_sent"])
+        self.assertNotIn("submission_id", r)
+        self.assertEqual(self.operations("send"), [["send", "--json", "--if", "idle", "t1", "Review this test"]])
+        self.assertEqual(self.operations("keys"), [["keys", "--json", "t1", "enter"]])
+
+    def test_manual_token_across_bridge_instances_and_replay(self):
+        token = self.pending()
+        other = Bridge(self.config, self.fake)
+        self.assertTrue(other.send_key("t1", "enter", token)["key_sent"])
+        with self.assertRaises(BridgeError):
+            other.send_key("t1", "enter", token)
+        self.assertEqual(len(self.operations("keys")), 1)
+
+    def test_only_enter_and_correct_token(self):
+        token = self.pending()
+        for key in ("esc", "up", "tab", "ctrl+c", "enter enter", "Enter"):
+            with self.assertRaises(BridgeError):
+                self.bridge.send_key("t1", key, token)
+        for wrong in ("bad", "é"):
+            with self.assertRaises(BridgeError):
+                self.bridge.send_key("t1", "enter", wrong)
+        self.assertFalse(self.operations("keys"))
+        self.assertTrue(self.bridge.send_key("t1", "enter", token)["key_sent"])
+
+    def test_opaque_disabled_by_default_even_with_auto(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.opaque = True
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assertEqual(r["submission_state"], "manual_required")
+        self.assertNotIn("submission_id", r)
+        self.assertFalse(self.operations("keys"))
+
+    def test_opaque_requires_separate_manual_call(self):
+        self.cfg.update(auto_submit_pending=True, allow_opaque_submit=True)
+        self.reload()
+        self.fake.opaque = True
+        r = self.bridge.send_message("t1", "Review this test\nSecond line")
+        self.assertEqual(r["draft_evidence"], "opaque")
+        self.assertFalse(self.operations("keys"))
+        self.assertTrue(self.bridge.send_key("t1", "enter", r["submission_id"])["key_sent"])
+
+    def test_preexisting_draft_refuses_send(self):
+        self.fake.read_output = EMPTY.replace("Ask Codex to do anything", "Human draft")
+        with self.assertRaises(BridgeError):
+            self.bridge.send_message("t1", "Review this test")
+        self.assertFalse(self.operations("send"))
+        self.assertFalse(self.operations("keys"))
+
+    def test_changed_screen_denies_and_consumes(self):
+        token = self.pending()
+        self.fake.read_output += "\nPermission required"
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assertFalse(r["key_sent"])
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", token)
+        self.assertFalse(self.operations("keys"))
+
+    def test_status_and_foreground_changes_deny(self):
+        for change in (
+            {"status": {"state": "blocked", "app": "codex", "kind": "permission"}},
+            {"foreground": {"name": "powershell.exe", "pid": 1234}},
+            {"foreground": {"name": "codex.exe", "pid": 9999}},
+            {"turn": 5},
+            {"status_ms": 201},
+            {"state": "finished"},
+        ):
+            with self.subTest(change=change):
+                original = self.record.copy()
+                self.fake.read_output = EMPTY
+                token = self.pending()
+                self.record.update(change)
+                try:
+                    result = self.bridge.send_key("t1", "enter", token)
+                    self.assertFalse(result["key_sent"])
+                except BridgeError:
+                    pass
+                self.assertFalse(self.operations("keys"))
+                self.record.clear()
+                self.record.update(original)
+                self.clear_pending()
+
+    def test_new_snapshot_missing_fields_denies_fallback(self):
+        self.record.pop("status_ms")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assertEqual(r["submission_state"], "manual_required")
+        self.assertFalse(self.operations("keys"))
+
+    def test_blocked_after_send_no_key(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.after_send = lambda: self.record.update(
+            status={"app": "codex", "state": "blocked", "kind": "permission"})
+        self.assertEqual(self.bridge.send_message("t1", "Review this test")["submission_state"], "manual_required")
+        self.assertFalse(self.operations("keys"))
+
+    def test_hc_turn_mismatch_denies(self):
+        self.fake.send_result["turn"] = 3
+        self.assertEqual(self.bridge.send_message("t1", "Review this test")["submission_state"], "manual_required")
+        self.assertFalse(self.operations("keys"))
+
+    def test_permission_revoked_between_calls(self):
+        token = self.pending()
+        self.cfg["allow_submit_keys"] = False
+        self.reload()
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", token)
+        self.assertFalse(self.operations("keys"))
+
+    def test_project_revoked_between_calls(self):
+        token = self.pending()
+        self.cfg["projects"]["demo"]["path"] = str(self.root / "other")
+        self.reload()
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", token)
+        self.assertFalse(self.operations("keys"))
+
+    def test_expired_token_denies(self):
+        with patch("herdr_bridge.core.time.monotonic", return_value=1):
+            token = self.pending()
+        with patch("herdr_bridge.core.time.monotonic", return_value=62):
+            self.assertFalse(self.bridge.send_key("t1", "enter", token)["key_sent"])
+        self.assertFalse(self.operations("keys"))
+
+    def test_key_failure_unknown_no_retry(self):
+        token = self.pending()
+        self.fake.fail_key = True
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assertEqual(r["submission_state"], "key_outcome_unknown")
+        self.assertIsNone(r["key_sent"])
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", token)
+        self.assertEqual(len(self.operations("keys")), 1)
+
+    def test_no_second_send_while_pending(self):
+        self.pending()
+        with self.assertRaises(BridgeError):
+            self.bridge.send_message("t1", "Another message")
+        self.assertEqual(len(self.operations("send")), 1)
+
+    def test_logs_only_safe_outcome(self):
+        token = self.pending()
+        self.bridge.send_key("t1", "enter", token)
+        log = (self.root / "lifecycle.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(token, log)
+        self.assertNotIn("Review this test", log)
+        self.assertNotIn("Context 0%", log)
+        self.assertIn("key_sent_unconfirmed", log)
+
+    def test_wrong_draft_delta_rejected(self):
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", self.fake.read_output + "\nUnexpected menu")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assertEqual(r["submission_state"], "manual_required")
+        self.assertFalse(self.operations("keys"))
+
+    def test_schema_only_enter(self):
+        # Static check so the regression suite does not depend on an installed MCP.
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "send_key")
+        self.assertEqual(ast.unparse(fn.args.args[1].annotation), "Literal['enter']")
+        self.assertEqual([a.arg for a in fn.args.args], ["session", "key", "submission_id"])
+
+
+if __name__ == "__main__":
+    unittest.main()
