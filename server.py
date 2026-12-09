@@ -5,6 +5,7 @@ Start through `python server.py`, or let the official tunnel-client start it.
 
 import os
 from pathlib import Path
+from typing import Literal
 
 from mcp.server import MCPServer
 from herdr_bridge import Bridge
@@ -53,6 +54,12 @@ def start_agent(project: str, agent: str, new_conversation: bool = False) -> dic
 def send_message(session: str, message: str) -> dict:
     """Send natural-language instructions to a CONFIRMED Claude/Codex CLI, never to an unverified shell. No --force."""
     return get_bridge().send_message(session, message)
+
+
+@mcp.tool()
+def send_key(session: str, key: Literal["enter"], submission_id: str) -> dict:
+    """Submit a fresh, single-use pending Codex draft issued by send_message. No approval or generic keys."""
+    return get_bridge().send_key(session, key, submission_id)
 
 
 @mcp.tool()
