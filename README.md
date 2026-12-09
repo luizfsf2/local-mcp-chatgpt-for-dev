@@ -27,7 +27,7 @@ Use **Ver log e diagnóstico de persistência** no menu principal para consultar
 
 Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex é associado pelo ID do registro `session_meta` do rollout recém-criado, validado contra o worktree, e recupera com `codex resume <UUID>`. Se houver zero ou múltiplas correspondências Codex, o terminal pode iniciar, mas a recuperação fica indisponível em vez de atribuir um ID por suposição. O perfil original é obrigatório na recuperação. Conversas anteriores sem ID ficam marcadas como desconhecidas; elas podem ser reconectadas enquanto o processo estiver ativo, mas não são retomadas automaticamente depois de encerradas. Nenhum fallback usa `--continue` ou `--last`.
 
-## Capacidades (8 ferramentas)
+## Capacidades (9 ferramentas)
 
 | MCP tool | Efeito |
 |---|---|
@@ -37,10 +37,25 @@ Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex
 | `read_session(session, lines=60)` | Lê a tela/histórico até 200 linhas, limitadas a 24 mil caracteres |
 | `start_agent(project, agent, new_conversation=false)` | Reconecta ou recupera conversa nativa; nova conversa somente quando solicitada |
 | `send_message(session, message)` | Envia instrução via `hc send`, se o agente em primeiro plano for confirmado |
+| `send_key(session, key, submission_id)` | Somente `enter`, para rascunho Codex pendente gerado pelo bridge; opt-in local e token descartável |
 | `wait_session(session, seconds=8)` | Aguarda até 15 s por uma mudança; `timeout` é apenas um check-in |
 | `interrupt_session(session)` | Pede interrupção do agente; **desabilitado por padrão** |
 
-**Sem** ferramenta de shell genérico, `hc keys`, `hc kill`, `hc exec`, leitura arbitrária de arquivos, aprovações automáticas ou flag `hc send --force`.
+**Sem** ferramenta de shell genérico, teclado genérico, `hc kill`, `hc exec`, leitura arbitrária de arquivos, aprovações automáticas ou flag `hc send --force`.
+
+### Submissão restrita (hotfix experimental)
+
+O `hc send` já tenta pressionar Enter. O campo `submission_state` distingue `started` (reportado pelo Core), `unconfirmed`, `manual_required`, `pending`, `key_sent_unconfirmed` e `key_outcome_unknown`. Aceite não é confirmação de início nem conclusão. Não reenviar automaticamente após timeout.
+
+Opções locais em config.json (todas false por padrão):
+
+- `allow_submit_keys`: habilita somente o fallback de Enter para Codex, com allow_send ativo; não permite teclado genérico.
+- `auto_submit_pending`: tenta uma única vez Enter quando o conteúdo integral de uma linha está visível e o composer mudou somente do placeholder vazio conhecido para o texto enviado. Não se aplica a colagens opacas.
+- `allow_opaque_submit`: opt-in adicional, somente para chamada separada a send_key quando o composer muda exclusivamente para o marcador de colagem com comprimento esperado. O conteúdo escondido NÃO é verificado. Não habilitar em ambientes sensíveis; preferir interação humana. O modo automático nunca usa o marcador opaco.
+
+O fallback exige identificação Codex, foreground Codex com PID, criação, turno, timestamp de status e tela exata reportados pelo Core, estado idle, ausência de tipo de bloqueio, autorização de worktree, composer vazio antes do envio e snapshot consistente. O token pendente é efêmero (60 s), de uso único, associado à sessão, projeto, identidade e hash do snapshot; não sobrevive ao restart do MCP. Chaves adicionais, menus, prompts de aprovação e estados desconhecidos são negados. Não libera Esc, setas, Tab ou Ctrl+C; interrupção permanece na ferramenta separada. Não há --force, logs de prompt ou tela. Auditoria registra apenas terminal e resultado.
+
+Limitação: `hc keys` não oferece compare-and-submit atômico na interface CLI documentada. Existe uma janela de corrida com entrada humana/processos ou mudança de foreground entre validação e envio. Tela/OSC não são fronteira de segurança; metadados ausentes ou mudanças exigem intervenção local. O opt-in não é apropriado para uso concorrente com operador nem agentes não confiáveis. Testar em sessão descartável Windows antes de habilitar. Não altera o comportamento padrão de send_message quando o fallback está desabilitado.
 
 ### Herdr App: mesma sessão local e remota
 
