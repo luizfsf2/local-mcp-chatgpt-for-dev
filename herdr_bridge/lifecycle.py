@@ -505,9 +505,14 @@ def manage_conversation(bridge: Bridge, project: str, agent: str, *,
 
 def open_agent(bridge: Bridge, project: str, agent: str, *,
                new_conversation: bool = False, retry_failed: bool = False) -> dict:
-    return manage_conversation(bridge, project, agent,
-                               new_conversation=new_conversation,
-                               retry_failed=retry_failed)
+    outcome = manage_conversation(bridge, project, agent,
+                                  new_conversation=new_conversation,
+                                  retry_failed=retry_failed)
+    # New and resumed terminals receive placement labels at launch.
+    # Reconnecting an existing confirmed agent also adopts legacy terminals.
+    if outcome.get("action") == "reconnected" and outcome.get("session"):
+        bridge._ensure_herdr_app(outcome["session"])
+    return outcome
 
 
 def lifecycle_diagnostics(bridge: Bridge, limit: int = 40) -> dict:

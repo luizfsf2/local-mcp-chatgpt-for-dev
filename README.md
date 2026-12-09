@@ -27,7 +27,7 @@ Use **Ver log e diagnóstico de persistência** no menu principal para consultar
 
 Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex é associado pelo ID do registro `session_meta` do rollout recém-criado, validado contra o worktree, e recupera com `codex resume <UUID>`. Se houver zero ou múltiplas correspondências Codex, o terminal pode iniciar, mas a recuperação fica indisponível em vez de atribuir um ID por suposição. O perfil original é obrigatório na recuperação. Conversas anteriores sem ID ficam marcadas como desconhecidas; elas podem ser reconectadas enquanto o processo estiver ativo, mas não são retomadas automaticamente depois de encerradas. Nenhum fallback usa `--continue` ou `--last`.
 
-## Capacidades (9 ferramentas)
+## Capacidades (8 ferramentas)
 
 | MCP tool | Efeito |
 |---|---|
@@ -36,7 +36,6 @@ Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex
 | `get_session(session)` | Retorna estado e status reportados pelo Herdr; `unknown` não significa `done` |
 | `read_session(session, lines=60)` | Lê a tela/histórico até 200 linhas, limitadas a 24 mil caracteres |
 | `start_agent(project, agent, new_conversation=false)` | Reconecta ou recupera conversa nativa; nova conversa somente quando solicitada |
-| `show_in_herdr_app(session)` | Associa agente ativo autorizado ao App sem criar outro processo; exige `allow_launch` |
 | `send_message(session, message)` | Envia instrução via `hc send`, se o agente em primeiro plano for confirmado |
 | `wait_session(session, seconds=8)` | Aguarda até 15 s por uma mudança; `timeout` é apenas um check-in |
 | `interrupt_session(session)` | Pede interrupção do agente; **desabilitado por padrão** |
@@ -47,7 +46,7 @@ Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex
 
 Novos terminais iniciados ou recuperados pelo bridge recebem `herdr.space` e `herdr.tab` no próprio `hc run`. O espaço padrão é estável por caminho de worktree e cada lançamento recebe uma aba distinta. Para reutilizar um espaço existente do App, consulte `herdr-app ls` e configure `"herdr_space": "<ID local do espaço>"` no objeto do projeto em `config.json`. Use o mesmo ID para aliases do mesmo worktree.
 
-Para agentes ativos anteriores à mudança, chame `show_in_herdr_app(session)` com um ID autorizado; a operação preserva associações existentes, não inicia processos, exige `allow_launch=true` e confirma as labels no Core. A visualização real precisa ser conferida no App. As ferramentas de leitura não modificam labels. Sessões finalizadas permanecem no histórico MCP, não são reativadas para exibição.
+Agentes ativos anteriores à mudança são associados automaticamente ao App ao reconectar uma sessão com `start_agent` ou antes de `send_message`, sem ferramenta MCP adicional. A operação interna preserva associações existentes, não inicia processos, exige `allow_launch=true` e confirma as labels no Core. Se a adoção não for confirmada, o backend registra um aviso sem expor diagnósticos brutos; o envio continua somente após nova validação da autorização. A visualização real precisa ser conferida no App. As ferramentas de leitura não modificam labels. Sessões finalizadas permanecem no histórico MCP, não são reativadas para exibição.
 
 O App pode adotar terminais com essas labels mesmo quando aberto depois; a configuração do App e a recuperação de processos após encerramento do Core são independentes. A adoção pelo App pode ativar a política nativa de keep do Core.
 

@@ -50,12 +50,6 @@ def start_agent(project: str, agent: str, new_conversation: bool = False) -> dic
 
 
 @mcp.tool()
-def show_in_herdr_app(session: str) -> dict:
-    """Adopt an authorized live agent into Herdr App without starting another process."""
-    return get_bridge().show_in_herdr_app(session)
-
-
-@mcp.tool()
 def send_message(session: str, message: str) -> dict:
     """Send natural-language instructions to a CONFIRMED Claude/Codex CLI, never to an unverified shell. No --force."""
     return get_bridge().send_message(session, message)

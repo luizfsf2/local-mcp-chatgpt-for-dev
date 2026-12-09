@@ -7,6 +7,7 @@ implementation targets Herdr Core (`hc`), not the separate Herdr TUI runtime.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -365,6 +366,10 @@ class Bridge:
         if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE:
             raise BridgeError(f"Mensagem deve ter de 1 a {MAX_MESSAGE} caracteres.")
         permit, rec = self._authorize(session, for_write=True)
+        if self.allow_launch:
+            self._ensure_herdr_app(permit["address"])
+            # Adoption is a separate CLI operation; revalidate before sending.
+            permit, rec = self._authorize(session, for_write=True)
         # Herdr itself also denies blocked sessions; --force is never used.
         result = _parse_json(self._call("send", "--json", permit["address"], message, timeout=100), "send")
         return {
@@ -380,6 +385,18 @@ class Bridge:
         # Identical worktree paths share a space unless explicitly configured.
         return info["herdr_space"] or str(uuid.uuid5(
             uuid.NAMESPACE_URL, "herdr-agent-bridge:" + os.path.normcase(str(info["path"]))))
+
+    def _ensure_herdr_app(self, session: str) -> None:
+        """Best-effort internal adoption; never broaden existing permissions."""
+        if not self.allow_launch:
+            return
+        try:
+            self.show_in_herdr_app(session)
+        except (BridgeError, OSError) as exc:
+            # Do not expose raw CLI diagnostics or block an otherwise authorized send.
+            logging.getLogger(__name__).warning(
+                "Herdr App adoption not confirmed (%s)", type(exc).__name__
+            )
 
     def show_in_herdr_app(self, session: str) -> dict:
         """Adopt an authorized live agent without moving an existing App pane."""

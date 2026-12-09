@@ -103,6 +103,48 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(events[-1]['event'], 'conversation_reconnected')
         self.assertEqual(events[-1]['terminal'], 't1')
 
+    def test_open_adopts_legacy_agent_once(self):
+        first = open_agent(self.bridge, 'demo', 'claude')
+        second = open_agent(self.bridge, 'demo', 'claude')
+        self.assertEqual(first['action'], 'reconnected')
+        self.assertEqual(second['action'], 'reconnected')
+        self.assertTrue(self.good['labels']['herdr.space'])
+        self.assertTrue(self.good['labels']['herdr.tab'])
+        self.assertEqual(sum(args[0] == 'label' for _, args, _ in self.fake.calls), 1)
+        self.assertFalse(any(args[0] in ('run', 'kill', 'rm') for _, args, _ in self.fake.calls))
+
+    def test_send_adopts_legacy_agent_before_delivery(self):
+        self.assertTrue(self.bridge.send_message('t1', 'Oi')['accepted_by_hc'])
+        self.assertTrue(self.good['labels']['herdr.space'])
+        ops = [args[0] for _, args, _ in self.fake.calls]
+        self.assertLess(ops.index('label'), ops.index('send'))
+
+    def test_read_operations_do_not_adopt(self):
+        self.bridge.list_sessions()
+        self.bridge.get_session('t1')
+        self.bridge.read_session('t1')
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
+
+    def test_auto_adoption_respects_allow_launch(self):
+        self.cfg['allow_launch'] = False
+        self.reload()
+        self.assertEqual(open_agent(self.bridge, 'demo', 'claude')['action'], 'reconnected')
+        self.assertTrue(self.bridge.send_message('t1', 'Oi')['accepted_by_hc'])
+        self.assertFalse(any(args[0] == 'label' for _, args, _ in self.fake.calls))
+
+    def test_adoption_failure_does_not_break_authorized_send(self):
+        with patch.object(self.bridge, 'show_in_herdr_app', side_effect=BridgeError('failed')):
+            with self.assertLogs('herdr_bridge.core', level='WARNING'):
+                self.assertTrue(self.bridge.send_message('t1', 'Oi')['accepted_by_hc'])
+
+    def test_send_rechecks_authorization_after_adoption(self):
+        def change_foreground(session):
+            self.good['foreground'] = {'name': 'powershell.exe'}
+        with patch.object(self.bridge, '_ensure_herdr_app', side_effect=change_foreground):
+            with self.assertRaises(BridgeError):
+                self.bridge.send_message('t1', 'Oi')
+        self.assertFalse(any(args[0] == 'send' for _, args, _ in self.fake.calls))
+
     def test_attach_records_safe_state_before_and_after(self):
         from herdr_bridge.audit import LifecycleAudit
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
