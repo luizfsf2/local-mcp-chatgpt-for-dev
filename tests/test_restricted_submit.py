@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from herdr_bridge import Bridge, BridgeError
-from herdr_bridge.core import _PENDING_SUBMISSIONS
+from herdr_bridge.core import _PENDING_SUBMISSIONS, _submission_identity_check
 from test_bridge import FakeHC
 
 
@@ -435,6 +435,86 @@ class RestrictedSubmitTests(unittest.TestCase):
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "send_key")
         self.assertEqual(ast.unparse(fn.args.args[1].annotation), "Literal['enter']")
         self.assertEqual([a.arg for a in fn.args.args], ["session", "key", "submission_id"])
+
+
+class WindowsNpmIdentityTests(unittest.TestCase):
+    def setUp(self):
+        # Sanitized fixture matching the actual hc get schema observed on Windows.
+        self.cwd = r"D:\Work\project"
+        self.exe = r"C:\Program Files\nodejs\node.exe"
+        self.script = r"C:\Program Files\nodejs/node_modules/@openai/codex/bin/codex.js"
+        self.record = {
+            "address": "t1", "name": "ab-demo-codex", "cwd": self.cwd,
+            "foreground": {"name": "node.exe", "pid": 1234,
+                           "argv": [self.exe, self.script], "cwd": self.cwd},
+            "created_ms": 100, "turn": 0, "status_ms": 200,
+            "state": "live", "status": {"app": "codex", "state": "idle"},
+            "screen": "exact", "reported": True,
+        }
+
+    def check(self):
+        return _submission_identity_check(self.record, "eligibility")
+
+    def test_observed_launcher_is_eligible(self):
+        identity, diagnostic = self.check()
+        self.assertIsNone(diagnostic)
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity[5], 0)
+
+    def test_windows_case_and_slash_variations(self):
+        self.record["foreground"]["argv"] = [self.exe.upper(), self.script.lower()]
+        self.record["foreground"]["cwd"] = self.cwd.lower().replace("\\", "/")
+        self.assertIsNotNone(self.check()[0])
+
+    def test_reject_generic_or_untrusted_node_launchers(self):
+        for argv in (
+            None, [], [self.exe], [self.exe, self.script, "--help"],
+            [self.exe, "-e", "code"], [self.exe, r"C:\Temp\codex.js"],
+            [r"C:\Temp\node.exe", self.script],
+            [r"node.exe", self.script], [self.exe, "codex.js"],
+            [self.exe, self.script + ".bak"],
+            [self.exe, self.script.replace("@openai", "@other")],
+            [self.exe, self.script.replace("/bin/", "/bin/../bin/")],
+            [self.exe, r"\\server\share\codex.js"],
+            [self.exe, self.script + "\x00"],
+            "node.exe codex.js",
+        ):
+            with self.subTest(argv=argv):
+                self.record["foreground"]["argv"] = argv
+                identity, diagnostic = self.check()
+                self.assertIsNone(identity)
+                self.assertEqual(diagnostic, {"code": "foreground_unverified",
+                                              "phase": "eligibility",
+                                              "fields": ["foreground.argv"]})
+
+    def test_reject_foreground_cwd_mismatch_or_missing(self):
+        for cwd in (None, r"D:\Other", "project", r"D:\Work\other\..\project"):
+            with self.subTest(cwd=cwd):
+                self.record["foreground"]["cwd"] = cwd
+                identity, diagnostic = self.check()
+                self.assertIsNone(identity)
+                self.assertEqual(diagnostic["fields"], ["foreground.cwd"])
+
+    def test_reject_stale_or_unverified_status(self):
+        for patch_record in (
+            {"status": {"app": "codex", "state": "working"}},
+            {"status": {"app": "claude", "state": "idle"}},
+            {"status": {"app": "codex", "state": "idle", "kind": "permission"}},
+            {"screen": "unknown"}, {"reported": False}, {"turn": True},
+            {"state": "finished"},
+        ):
+            with self.subTest(patch_record=patch_record):
+                original = self.record.copy()
+                self.record.update(patch_record)
+                self.assertIsNone(self.check()[0])
+                self.record = original
+
+    def test_identity_binds_launcher_and_pid(self):
+        identity, _ = self.check()
+        self.record["foreground"]["pid"] = 1235
+        self.assertNotEqual(self.check()[0], identity)
+        self.record["foreground"] = {"name": "codex.exe", "pid": 1234}
+        self.assertNotEqual(self.check()[0], identity)
 
 
 if __name__ == "__main__":
