@@ -47,25 +47,49 @@ _SUBMIT_TTL = 60.0
 _EMPTY_CODEX_PROMPT = "› Ask Codex to do anything"
 
 
-def _submission_identity(rec: dict) -> tuple | None:
-    """Positive foreground evidence; OSC app name alone is not enough."""
+def _diagnostic(code: str, phase: str, fields: tuple[str, ...] = ()) -> dict:
+    """Return only fixed codes, phases and schema field names; never raw data."""
+    result = {"code": code, "phase": phase}
+    if fields:
+        result["fields"] = list(fields)
+    return result
+
+
+def _submission_identity_check(rec: dict, phase: str) -> tuple[tuple | None, dict | None]:
+    """One source of truth for eligibility and its sanitized diagnostic."""
+    def denied(code, fields=()):
+        return None, _diagnostic(code, phase, fields)
+
     fg = rec.get("foreground")
     if not isinstance(fg, dict) or not isinstance(fg.get("name"), str):
-        return None
+        return denied("foreground_unverified", ("foreground.name",))
     name = fg["name"].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if name not in ("codex", "codex.exe"):
-        return None
+        return denied("foreground_unverified", ("foreground.name",))
     numbers = (fg.get("pid"), rec.get("created_ms"), rec.get("turn"), rec.get("status_ms"))
-    if any(type(x) is not int or x < 0 for x in numbers) or numbers[0] == 0:
-        return None
+    fields = ("foreground.pid", "created_ms", "turn", "status_ms")
+    invalid = tuple(field for i, (field, value) in enumerate(zip(fields, numbers))
+                    if type(value) is not int or value < 0 or (i == 0 and value == 0))
+    if invalid:
+        return denied("metadata_missing", invalid)
     if _state(rec) != "live" or _agent(rec) != "codex" or _status(rec) != "idle":
-        return None
+        return denied("session_not_idle")
     status = rec.get("status")
-    if not isinstance(status, dict) or status.get("kind") not in (None, ""):
-        return None
+    if not isinstance(status, dict):
+        return denied("metadata_missing", ("status",))
+    if status.get("kind") not in (None, ""):
+        return denied("status_kind_unverified", ("status.kind",))
     if rec.get("screen") != "exact" or rec.get("reported") is not True:
-        return None
-    return (rec.get("address"), rec.get("name"), rec.get("cwd"), *numbers)
+        invalid = tuple(field for field, valid in (
+            ("screen", rec.get("screen") == "exact"),
+            ("reported", rec.get("reported") is True),
+        ) if not valid)
+        return denied("metadata_missing", invalid)
+    return (rec.get("address"), rec.get("name"), rec.get("cwd"), *numbers), None
+
+
+def _submission_identity(rec: dict) -> tuple | None:
+    return _submission_identity_check(rec, "identity")[0]
 
 
 def _submission_lines(raw: str) -> tuple[str, ...] | None:
@@ -434,20 +458,31 @@ class Bridge:
             "note": "Saida de terminal, nao eventos de ferramentas. Pode estar incompleta quando ocupado.",
         }
 
-    def _submission_snapshot(self, session: str) -> tuple | None:
-        permit, rec = self._authorize(session, for_write=True)
-        identity = _submission_identity(rec)
-        if permit["agent"] != "codex" or identity is None:
-            return None
-        raw = self._call("read", "--lines", "0", permit["address"], timeout=5)
+    def _submission_snapshot(self, session: str, phase: str) -> tuple[tuple | None, dict | None]:
+        try:
+            permit, rec = self._authorize(session, for_write=True)
+        except (BridgeError, OSError):
+            return None, _diagnostic("authorization_unverified", phase)
+        if permit["agent"] != "codex":
+            return None, _diagnostic("agent_unsupported", phase)
+        identity, diagnostic = _submission_identity_check(rec, phase)
+        if identity is None:
+            return None, diagnostic
+        try:
+            raw = self._call("read", "--lines", "0", permit["address"], timeout=5)
+        except (BridgeError, OSError):
+            return None, _diagnostic("screen_read_failed", phase)
         lines = _submission_lines(raw)
         if lines is None:
-            return None
+            return None, _diagnostic("screen_unverified", phase)
         # A second fresh record brackets the screen read.
-        p2, r2 = self._authorize(permit["address"], for_write=True)
+        try:
+            p2, r2 = self._authorize(permit["address"], for_write=True)
+        except (BridgeError, OSError):
+            return None, _diagnostic("authorization_unverified", phase)
         if p2["project"] != permit["project"] or _submission_identity(r2) != identity:
-            return None
-        return (permit["project"], identity, lines)
+            return None, _diagnostic("snapshot_changed", phase)
+        return (permit["project"], identity, lines), None
 
     def _submission_audit(self, address: str, outcome: str) -> None:
         from .audit import LifecycleAudit
@@ -478,20 +513,32 @@ class Bridge:
         if self._pending_key(address) in _PENDING_SUBMISSIONS:
             raise BridgeError("Ha uma submissao pendente; conclua ou confira localmente antes de reenviar.")
         before = None
-        # The original send path remains available. The optional fallback only
-        # supports explicitly recognized natural-language Codex composer input.
-        eligible = (
-            self.allow_submit_keys and permit["agent"] == "codex"
-            and _submission_identity(rec) is not None
-            and not message.lstrip().startswith(("/", "!", "\\"))
-            and not any((ord(ch) < 32 and ch != "\n") or ord(ch) == 127 for ch in message)
-            and message != _EMPTY_CODEX_PROMPT.removeprefix("› ")
-            and not message.startswith("[Pasted Content ")
-        )
-        if eligible:
-            before = self._submission_snapshot(address)
+        diagnostic = None
+        # Keep the original send path; only the fallback requires these checks.
+        if not self.allow_submit_keys:
+            diagnostic = _diagnostic("submit_disabled", "eligibility")
+        elif permit["agent"] != "codex":
+            diagnostic = _diagnostic("agent_unsupported", "eligibility")
+        else:
+            _, diagnostic = _submission_identity_check(rec, "eligibility")
+        if diagnostic is None and (
+            message.lstrip().startswith(("/", "!", "\\"))
+            or any((ord(ch) < 32 and ch != "\n") or ord(ch) == 127 for ch in message)
+            or message == _EMPTY_CODEX_PROMPT.removeprefix("› ")
+            or message.startswith("[Pasted Content ")
+        ):
+            diagnostic = _diagnostic("message_ineligible", "eligibility")
+        if diagnostic is None:
+            before, diagnostic = self._submission_snapshot(address, "before_send")
             if before is None or _composer_index(before[2]) is None:
-                raise BridgeError("Composer Codex nao confirmado vazio; confira localmente. Nenhuma mensagem enviada.")
+                # Preserve the original fail-closed behavior, but return a
+                # structured refusal instead of an MCP-hidden exception.
+                return {
+                    "accepted_by_hc": False, "session": address,
+                    "previous_status": _status(rec), "submission_state": "not_sent",
+                    "submission_diagnostic": diagnostic or _diagnostic("composer_mismatch", "before_send"),
+                    "note": "Composer Codex nao confirmado vazio; nenhuma mensagem enviada.",
+                }
         args = ("send", "--json", "--if", "idle", address, message) if before else ("send", "--json", address, message)
         # hc send itself attempts Enter. Never force or repeat a failed send.
         result = _parse_json(self._call(*args, timeout=90), "send")
@@ -501,29 +548,39 @@ class Bridge:
             "previous_status": _status(rec),
             "response": result,
             "submission_state": "unconfirmed",
+            "submission_diagnostic": _diagnostic("send_result_unconfirmed", "after_send"),
             "note": "Aceite do Herdr nao comprova inicio nem conclusao da tarefa.",
         }
         if isinstance(result, dict) and result.get("started") is True:
             output["submission_state"] = "started"
+            output["submission_diagnostic"] = _diagnostic("started_by_hc", "after_send")
             return output
         if not isinstance(result, dict) or result.get("started") is not False:
             return output
         output["submission_state"] = "manual_required"
-        if before is None or result.get("status") != "idle":
+        if before is None:
+            output["submission_diagnostic"] = diagnostic or _diagnostic("snapshot_unverified", "before_send")
+            return output
+        if result.get("status") != "idle":
+            output["submission_diagnostic"] = _diagnostic("send_status_not_idle", "after_send")
             return output
         # identity tuple: address, name, cwd, foreground pid, created_ms, turn, status_ms
         if type(result.get("turn")) is not int or result["turn"] != before[1][5]:
+            output["submission_diagnostic"] = _diagnostic("turn_mismatch", "after_send", ("turn",))
             return output
-        try:
-            after = self._submission_snapshot(address)
-        except (BridgeError, OSError):
-            return output
+        after, diagnostic = self._submission_snapshot(address, "after_send")
         if after is None or before[:2] != after[:2]:
+            output["submission_diagnostic"] = diagnostic or _diagnostic("snapshot_changed", "after_send")
             return output
         kind = _draft_match(before[2], after[2], message)
-        if kind is None or (kind == "opaque" and not self.allow_opaque_submit):
+        if kind is None:
+            output["submission_diagnostic"] = _diagnostic("composer_mismatch", "after_send")
+            return output
+        if kind == "opaque" and not self.allow_opaque_submit:
+            output["submission_diagnostic"] = _diagnostic("opaque_disabled", "after_send")
             return output
         if len(_PENDING_SUBMISSIONS) >= 128:
+            output["submission_diagnostic"] = _diagnostic("pending_capacity", "after_send")
             return output
         token = secrets.token_urlsafe(24)
         _PENDING_SUBMISSIONS[self._pending_key(address)] = {
@@ -531,7 +588,11 @@ class Bridge:
             "digest": _screen_digest(after[2]), "kind": kind,
             "expires": time.monotonic() + _SUBMIT_TTL,
         }
-        output.update(submission_state="pending", submission_id=token, draft_evidence=kind)
+        output.update(submission_state="pending", submission_id=token, draft_evidence=kind,
+                      submission_diagnostic=_diagnostic(
+                          "opaque_manual_only" if kind == "opaque" else
+                          "auto_submit_ready" if self.auto_submit_pending else "auto_submit_disabled",
+                          "pending"))
         self._submission_audit(address, "pending_" + kind)
         if kind == "visible" and self.auto_submit_pending:
             output.pop("submission_id")
@@ -556,34 +617,45 @@ class Bridge:
             raise BridgeError("Submissao pendente nao identificada; nenhuma tecla enviada.")
         # Consume before any I/O: no replay or retry even on timeout.
         _PENDING_SUBMISSIONS.pop(key)
-        outcome = {"submission_state": "manual_required", "key_sent": False}
+        def denied(code, diagnostic=None):
+            self._submission_audit(address, "denied")
+            return {"submission_state": "manual_required", "key_sent": False,
+                    "submission_diagnostic": diagnostic or _diagnostic(code, "before_key")}
+
         try:
             fresh = Bridge(self.path, self.runner)
             if not fresh.allow_send or not fresh.allow_submit_keys:
-                raise BridgeError("Autorizacao revogada.")
+                return denied("authorization_revoked")
             if automatic and (not fresh.auto_submit_pending or pending["kind"] != "visible"):
-                raise BridgeError("Submissao automatica desabilitada.")
+                return denied("auto_submit_disabled")
             if pending["kind"] == "opaque" and not fresh.allow_opaque_submit:
-                raise BridgeError("Submissao de colagem opaca desabilitada.")
+                return denied("opaque_disabled")
             if time.monotonic() >= pending["expires"]:
-                raise BridgeError("Submissao expirada.")
-            snapshot = fresh._submission_snapshot(address)
-            if (snapshot is None or snapshot[:2] != (pending["project"], pending["identity"])
+                return denied("submission_expired")
+            snapshot, diagnostic = fresh._submission_snapshot(address, "before_key")
+            if snapshot is None:
+                return denied("snapshot_unverified", diagnostic)
+            if (snapshot[:2] != (pending["project"], pending["identity"])
                     or _screen_digest(snapshot[2]) != pending["digest"]):
-                raise BridgeError("Composer ou identidade mudou.")
+                return denied("snapshot_changed")
             # Last authorization and opt-in reload immediately before the key.
             latest = Bridge(self.path, self.runner)
             p, r = latest._authorize(address, for_write=True)
-            if (not latest.allow_send or not latest.allow_submit_keys
-                    or (automatic and not latest.auto_submit_pending)
-                    or (pending["kind"] == "opaque" and not latest.allow_opaque_submit)
-                    or p["project"] != pending["project"]
-                    or _submission_identity(r) != pending["identity"]
-                    or time.monotonic() >= pending["expires"]):
-                raise BridgeError("Precondicoes mudaram.")
+            if not latest.allow_send or not latest.allow_submit_keys:
+                return denied("authorization_revoked")
+            if automatic and not latest.auto_submit_pending:
+                return denied("auto_submit_disabled")
+            if pending["kind"] == "opaque" and not latest.allow_opaque_submit:
+                return denied("opaque_disabled")
+            if p["project"] != pending["project"]:
+                return denied("authorization_revoked")
+            identity, diagnostic = _submission_identity_check(r, "before_key")
+            if identity != pending["identity"]:
+                return denied("snapshot_changed", diagnostic)
+            if time.monotonic() >= pending["expires"]:
+                return denied("submission_expired")
         except (BridgeError, OSError):
-            self._submission_audit(address, "denied")
-            return outcome
+            return denied("authorization_unverified")
         # hc keys has no atomic compare-and-submit precondition. A human or
         # process can still change the screen after validation. Local opt-in
         # required; no claim that these checks are a security boundary.
@@ -591,9 +663,11 @@ class Bridge:
             latest._call("keys", "--json", address, "enter", timeout=5)
         except (BridgeError, OSError):
             self._submission_audit(address, "key_outcome_unknown")
-            return {"submission_state": "key_outcome_unknown", "key_sent": None}
+            return {"submission_state": "key_outcome_unknown", "key_sent": None,
+                    "submission_diagnostic": _diagnostic("key_outcome_unknown", "after_key")}
         self._submission_audit(address, "key_sent_unconfirmed")
-        return {"submission_state": "key_sent_unconfirmed", "key_sent": True}
+        return {"submission_state": "key_sent_unconfirmed", "key_sent": True,
+                "submission_diagnostic": _diagnostic("key_sent_unconfirmed", "after_key")}
 
     def _app_space(self, project: str) -> str:
         info = self.projects[project]
