@@ -47,6 +47,10 @@ Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex
 
 O `hc send` já tenta pressionar Enter. O campo `submission_state` distingue `started` (reportado pelo Core), `unconfirmed`, `manual_required`, `pending`, `key_sent_unconfirmed` e `key_outcome_unknown`. Aceite não é confirmação de início nem conclusão. Não reenviar automaticamente após timeout.
 
+#### Compatibilidade com launcher npm no Windows
+
+O fallback reconhece, além de Codex nativo, o foreground `node.exe` somente com os dois argumentos absolutos da instalação observada: `C:\Program Files\nodejs\node.exe` e `C:\Program Files\nodejs\node_modules\@openai\codex\bin\codex.js`. O cwd do foreground deve coincidir com o cwd autorizado da sessão. Caminhos relativos, travessia, outros scripts, outros diretórios de instalação e argumentos extras não são aceitos. A identidade pendente inclui também o launcher, e as demais verificações continuam obrigatórias. Esta compatibilidade é deliberadamente específica à instalação observada; não valida assinatura, integridade ou procedência do binário e não é uma fronteira de segurança contra processos maliciosos.
+
 #### Diagnóstico estruturado (hotfix 2)
 
 Os retornos de submissão de `send_message` e da tentativa autorizada de `send_key` incluem `submission_diagnostic`: `code` (código estável), `phase` (eligibility, before_send, after_send, pending, before_key ou after_key) e, quando aplicável, `fields` (somente nomes fixos de campos do esquema). Exemplo: `{"code":"metadata_missing","phase":"eligibility","fields":["status_ms"]}`. O diagnóstico indica a primeira condição impeditiva observada, não uma lista exaustiva de problemas. Não contém valores de metadados, conteúdo da tela, mensagens, identificadores de submissão ou exceções brutas. As validações não foram relaxadas.
