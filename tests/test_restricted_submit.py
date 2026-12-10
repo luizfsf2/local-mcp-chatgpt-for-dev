@@ -7,11 +7,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from herdr_bridge import Bridge, BridgeError
-from herdr_bridge.core import _PENDING_SUBMISSIONS, _submission_identity_check
+from herdr_bridge.core import (
+    _PENDING_SUBMISSIONS, _submission_identity_check, _submission_lines, _draft_match,
+)
 from test_bridge import FakeHC
 
 
 EMPTY = "Codex banner\n\n› Ask Codex to do anything\n  Context 0% used · monthly 50% left\n"
+
+
+# Sanitized actual t1v empty and t1t filled snapshots (Codex 0.175.0).
+# Only the local path, quota and surplus blank rows were replaced.
+OBSERVED_EMPTY = "\n  >_ OpenAI Codex (v0.175.0)\n     D:\\Work\\project\n\n                                                                                               ⣀⣤⣤⣤⣀⣀\n                                                                                            ⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣦⣤⣤⣤⣤⣤⣤⡀\n                                                                                          ⢀⣾⣿⣿⠿⠋⠉⠉⢉⣭⣿⣿⣿⣿⣿⠿⣿⣿⣿⣿⣷⣄\n                                                                                         ⣀⣾⣿⣿⠃ ⣀⣴⣾⣿⣿⡿⠟⠋ ⣀⡀ ⠈⠙⢿⣿⣿⣧\n                                                                                      ⣀⣶⣿⣿⣿⣿⡇ ⢸⣿⣿⡿⠛⠉⢀⣠⣴⣿⣿⣿⣷⣦⣀⠈⢻⣿⣿⡇\n                                                                                     ⣰⣿⣿⡿⢿⣿⣿⡇ ⢸⣿⣿⢀⣤⣶⣿⣿⣿⠟⠛⠻⣿⣿⣿⣿⣮⣿⣿⡷\n                                                                                    ⢰⣿⣿⡟⠁⢸⣿⣿⡇ ⢸⣿⣿⣿⣿⠿⠿⣿⣿⣿⣦⣄⡀⠈⠛⠿⣿⣿⣿⣧⡀\n                                                                                    ⣾⣿⣿⠃ ⢸⣿⣿⡇ ⢸⣿⣿⠋⠁  ⠈⠙⢻⣿⣿⣿⣶⣤⡀ ⠹⢿⣿⣷⡄\n                                                                                    ⢸⣿⣿⣇ ⠸⣿⣿⣷⣦⣼⣿⣿      ⢸⣿⣿⠻⢿⣿⣿⡇ ⠘⣿⣿⣿\n                                                                                    ⠈⢿⣿⣿⣦⡀⠈⠛⠿⣿⣿⣿⣿⣄⡀  ⢀⣠⣼⣿⣿  ⣿⣿⡇  ⣿⣿⣿⠇\n                                                                                      ⢻⣿⣿⣿⣷⣦⣀⠈⠙⠻⣿⣿⣿⣶⣶⣿⣿⣿⣿⣿  ⣿⣿⡇ ⣠⣿⣿⣿\n                                                                                      ⢸⣿⣿⡿⢿⣿⣿⣿⣦⣠⣴⣿⣿⣿⡿⠟⠋⢸⣿⣿  ⣿⣿⣷⣴⣿⣿⣿⠃\n                                                                                      ⠘⣿⣿⣷ ⠈⠛⢿⣿⣿⣿⠿⠋⠉ ⣠⣴⣿⣿⣿  ⣿⣿⣿⣿⣿⠟⠁\n                                                                                       ⠻⣿⣿⣿⣤⣀ ⠈⠉ ⢀⣤⣶⣿⣿⣿⠿⠟⠁ ⣰⣿⣿⡟⠋⠁\n                                                                                        ⠈⠿⣿⣿⣿⣿⣶⣾⣿⣿⣿⣿⠟⠋⠁  ⣠⣼⣿⣿⡟\n                                                                                           ⠙⠛⠛⠛⠻⠛⢿⣿⣿⣿⣿⣷⣾⣿⣿⣿⡿⠏\n                                                                                                  ⠈⠙⠛⠿⠿⠿⠿⠛⠉\n\n› Ask Codex to do anything\n\n  Context 0% used · monthly 50% left · GPT-6-Luna xhigh · D:\\Work\\project · main · hotfix/v0.5-phase-00-submit\n  ← for agents · ? for shortcuts                                                                                                                                               ⚠ 1 warning · f2 to view\n"
+OBSERVED_FILLED = "\n  >_ OpenAI Codex (v0.175.0)\n     D:\\Work\\project\n\n› Responda apenas HOTFIX_OK. Nao use ferramentas.\n\n\n  Context 0% used · monthly 50% left · GPT-6-Luna xhigh · D:\\Work\\project · main · hotfix/v0.5-phase-00-submit\n                                                                                                                                                                               ⚠ 1 warning · f2 to view\n"
+OBSERVED_MESSAGE = "Responda apenas HOTFIX_OK. Nao use ferramentas."
 
 
 class SubmitHC(FakeHC):
@@ -429,12 +438,124 @@ class RestrictedSubmitTests(unittest.TestCase):
         self.assertIsNone(r["key_sent"])
         self.assertEqual(len(self.operations("keys")), 1)
 
+    def test_observed_startup_delta_auto_sends_one_enter(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.read_output = OBSERVED_EMPTY
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", OBSERVED_FILLED)
+        r = self.bridge.send_message("t1", OBSERVED_MESSAGE)
+        self.assertEqual(r["submission_state"], "key_sent_unconfirmed")
+        self.assertEqual(self.operations("keys"), [["keys", "--json", "t1", "enter"]])
+        self.assertNotIn("submission_id", r)
+
+    def test_observed_manual_token_keeps_full_filled_snapshot_digest(self):
+        self.fake.read_output = OBSERVED_EMPTY
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", OBSERVED_FILLED)
+        r = self.bridge.send_message("t1", OBSERVED_MESSAGE)
+        self.assertEqual(r["submission_state"], "pending")
+        self.fake.read_output = OBSERVED_FILLED.replace("⚠ 1 warning", "⚠ 2 warnings")
+        denied = self.bridge.send_key("t1", "enter", r["submission_id"])
+        self.assertEqual(denied["submission_diagnostic"]["code"], "snapshot_changed")
+        self.assertFalse(self.operations("keys"))
+
+    def test_observed_manual_token_submits_once(self):
+        self.fake.read_output = OBSERVED_EMPTY
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", OBSERVED_FILLED)
+        r = self.bridge.send_message("t1", OBSERVED_MESSAGE)
+        self.assertEqual(r["draft_evidence"], "visible")
+        self.assertTrue(self.bridge.send_key("t1", "enter", r["submission_id"])["key_sent"])
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", r["submission_id"])
+        self.assertEqual(len(self.operations("keys")), 1)
+
+    def test_observed_unknown_delta_never_sends_key(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.read_output = OBSERVED_EMPTY
+        self.fake.after_send = lambda: setattr(
+            self.fake, "read_output", OBSERVED_FILLED + "\nPermission required")
+        r = self.bridge.send_message("t1", OBSERVED_MESSAGE)
+        self.assertEqual(r["submission_diagnostic"]["code"], "composer_mismatch")
+        self.assertNotIn("submission_id", r)
+        self.assertFalse(self.operations("keys"))
+
     def test_schema_only_enter(self):
         # Static check so the regression suite does not depend on an installed MCP.
         tree = ast.parse((Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8"))
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "send_key")
         self.assertEqual(ast.unparse(fn.args.args[1].annotation), "Literal['enter']")
         self.assertEqual([a.arg for a in fn.args.args], ["session", "key", "submission_id"])
+
+
+class ObservedComposerDeltaTests(unittest.TestCase):
+    def setUp(self):
+        self.before = _submission_lines(OBSERVED_EMPTY)
+        self.after = _submission_lines(OBSERVED_FILLED)
+
+    def match(self, before=None, after=None, message=OBSERVED_MESSAGE):
+        return _draft_match(self.before if before is None else before,
+                            self.after if after is None else after, message)
+
+    def test_observed_real_delta(self):
+        self.assertEqual(self.match(), "visible")
+
+    def test_shortcut_removal_without_art(self):
+        before = self.before[:2] + self.before[-3:]
+        self.assertEqual(self.match(before=before), "visible")
+
+    def test_art_removal_without_shortcut_change(self):
+        after = self.after[:-1] + (self.before[-1],)
+        self.assertEqual(self.match(after=after), "visible")
+
+    def test_art_must_match_whole_observed_block_and_position(self):
+        for before in (
+            self.before[:2] + self.before[3:],
+            self.before[:2] + ("  ⣿⣿",) + self.before[3:],
+            self.before[:2] + ("Permission required",) + self.before[2:],
+            ("  >_ OpenAI Codex (v0.999.0)",) + self.before[1:],
+            self.before[:1] + ("     relative",) + self.before[2:],
+        ):
+            with self.subTest(before=before):
+                self.assertIsNone(self.match(before=before))
+
+    def test_reject_footer_changes_and_new_menus(self):
+        for after in (
+            self.after[:-1],
+            self.after[:-1] + ("  ⚠ 2 warnings · f2 to view",),
+            self.after[:-1] + ("  ⚠ 1 warning · f2 to view: permission required",),
+            self.after[:-1] + ("  ⚠ 1 warning · f2 to view", "Approve?"),
+            self.after[:3] + (self.after[3].replace("Context 0%", "Context 1%"),) + self.after[4:],
+            self.after[:2] + ("› Approve command",) + self.after[2:],
+            self.after[:2] + ("Unexpected menu",) + self.after[2:],
+            self.after[:1] + ("     D:\\Other",) + self.after[2:],
+        ):
+            with self.subTest(after=after):
+                self.assertIsNone(self.match(after=after))
+
+    def test_reject_unexpected_shortcut_text(self):
+        before = self.before[:-1] + (
+            self.before[-1].replace("? for shortcuts", "? for approvals"),)
+        self.assertIsNone(self.match(before=before))
+
+    def test_reject_different_wrapped_or_opaque_draft(self):
+        for prompt in ("› Different draft", "› " + OBSERVED_MESSAGE + " extra",
+                       "› [Pasted Content 44 chars]"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(self.match(after=self.after[:2] + (prompt,) + self.after[3:]))
+        self.assertIsNone(self.match(after=self.after[:2] + ("› Responda", "  apenas HOTFIX_OK.") + self.after[3:]))
+        self.assertIsNone(self.match(message=OBSERVED_MESSAGE + "\n"))
+
+    def test_opaque_never_uses_transient_delta(self):
+        marker = "› [Pasted Content " + str(len(OBSERVED_MESSAGE)) + " chars]"
+        after = self.after[:2] + (marker,) + self.after[3:]
+        self.assertIsNone(self.match(after=after))
+        strict = self.before[:-3] + (marker,) + self.before[-2:]
+        self.assertEqual(self.match(after=strict), "opaque")
+
+    def test_no_reverse_transition_or_inserted_art(self):
+        before = self.before[:2] + self.before[-3:]
+        after = self.before[:-3] + ("› " + OBSERVED_MESSAGE,) + self.before[-2:]
+        self.assertIsNone(self.match(before=before, after=after))
 
 
 class WindowsNpmIdentityTests(unittest.TestCase):
