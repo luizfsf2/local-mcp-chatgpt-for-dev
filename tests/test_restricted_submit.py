@@ -145,8 +145,10 @@ class RestrictedSubmitTests(unittest.TestCase):
 
     def test_preexisting_draft_refuses_send(self):
         self.fake.read_output = EMPTY.replace("Ask Codex to do anything", "Human draft")
-        with self.assertRaises(BridgeError):
-            self.bridge.send_message("t1", "Review this test")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assertFalse(r["accepted_by_hc"])
+        self.assertEqual(r["submission_state"], "not_sent")
+        self.assertEqual(r["submission_diagnostic"], {"code": "composer_mismatch", "phase": "before_send"})
         self.assertFalse(self.operations("send"))
         self.assertFalse(self.operations("keys"))
 
@@ -255,6 +257,177 @@ class RestrictedSubmitTests(unittest.TestCase):
         r = self.bridge.send_message("t1", "Review this test")
         self.assertEqual(r["submission_state"], "manual_required")
         self.assertFalse(self.operations("keys"))
+
+    def assert_diagnostic(self, result, code, phase, fields=None):
+        expected = {"code": code, "phase": phase}
+        if fields is not None:
+            expected["fields"] = fields
+        self.assertEqual(result["submission_diagnostic"], expected)
+
+    def test_diagnostic_submit_disabled(self):
+        self.cfg["allow_submit_keys"] = False
+        self.reload()
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "submit_disabled", "eligibility")
+        self.assertEqual(r["submission_state"], "manual_required")
+        self.assertFalse(self.operations("read"))
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_foreground_unverified(self):
+        self.record.pop("foreground")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "foreground_unverified", "eligibility", ["foreground.name"])
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_invalid_metadata_only_field_names(self):
+        self.record["foreground"]["pid"] = 0
+        self.record.pop("status_ms")
+        self.record["turn"] = True
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "metadata_missing", "eligibility",
+                               ["foreground.pid", "turn", "status_ms"])
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_inexact_screen_metadata(self):
+        self.record.update(screen="unknown", reported=False)
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "metadata_missing", "eligibility", ["screen", "reported"])
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_status_kind_not_disclosed(self):
+        self.record["status"]["kind"] = "SENSITIVE_RAW_KIND"
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "status_kind_unverified", "eligibility", ["status.kind"])
+        self.assertNotIn("SENSITIVE_RAW_KIND", json.dumps(r["submission_diagnostic"]))
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_session_not_idle(self):
+        self.record["status"]["state"] = "working"
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "session_not_idle", "eligibility")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_message_ineligible(self):
+        r = self.bridge.send_message("t1", "/example")
+        self.assert_diagnostic(r, "message_ineligible", "eligibility")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_screen_read_failure_before_send(self):
+        original = self.fake
+        def runner(executable, args, timeout):
+            if args[0] == "read":
+                raise BridgeError("SENSITIVE_RAW_ERROR")
+            return original(executable, args, timeout)
+        self.bridge.runner = runner
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "screen_read_failed", "before_send")
+        self.assertEqual(r["submission_state"], "not_sent")
+        self.assertFalse(r["accepted_by_hc"])
+        self.assertNotIn("SENSITIVE_RAW_ERROR", json.dumps(r))
+        self.assertFalse(self.operations("send"))
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_screen_incomplete_before_send(self):
+        self.fake.read_output = "[hc] incomplete: older output may be missing\n" + EMPTY
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "screen_unverified", "before_send")
+        self.assertFalse(r["accepted_by_hc"])
+        self.assertFalse(self.operations("send"))
+
+    def test_diagnostic_send_status_not_idle(self):
+        self.fake.send_result["status"] = "working"
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "send_status_not_idle", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_turn_mismatch(self):
+        self.fake.send_result["turn"] = 99
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "turn_mismatch", "after_send", ["turn"])
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_snapshot_changed(self):
+        self.fake.after_send = lambda: self.record.update(status_ms=201)
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "snapshot_changed", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_after_send_authorization_lost(self):
+        self.fake.after_send = lambda: self.record.update(labels={})
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "authorization_unverified", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_after_send_composer_mismatch(self):
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", "Unexpected menu")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "composer_mismatch", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_opaque_disabled(self):
+        self.fake.opaque = True
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "opaque_disabled", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_manual_pending_then_key(self):
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "auto_submit_disabled", "pending")
+        self.assertEqual(r["submission_state"], "pending")
+        key = self.bridge.send_key("t1", "enter", r["submission_id"])
+        self.assert_diagnostic(key, "key_sent_unconfirmed", "after_key")
+        self.assertEqual(len(self.operations("keys")), 1)
+
+    def test_diagnostic_opaque_manual_only(self):
+        self.cfg.update(auto_submit_pending=True, allow_opaque_submit=True)
+        self.reload()
+        self.fake.opaque = True
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "opaque_manual_only", "pending")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_auto_success(self):
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "key_sent_unconfirmed", "after_key")
+        self.assertNotIn("submission_id", r)
+        self.assertEqual(len(self.operations("keys")), 1)
+
+    def test_diagnostic_started_true(self):
+        self.fake.send_result["started"] = True
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "started_by_hc", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_unconfirmed_result(self):
+        self.fake.send_result.pop("started")
+        r = self.bridge.send_message("t1", "Review this test")
+        self.assert_diagnostic(r, "send_result_unconfirmed", "after_send")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_expired_key(self):
+        with patch("herdr_bridge.core.time.monotonic", return_value=1):
+            token = self.pending()
+        with patch("herdr_bridge.core.time.monotonic", return_value=62):
+            r = self.bridge.send_key("t1", "enter", token)
+        self.assert_diagnostic(r, "submission_expired", "before_key")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_key_snapshot_changed(self):
+        token = self.pending()
+        self.fake.read_output += "\nUnexpected menu"
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assert_diagnostic(r, "snapshot_changed", "before_key")
+        self.assertFalse(self.operations("keys"))
+
+    def test_diagnostic_key_outcome_unknown(self):
+        token = self.pending()
+        self.fake.fail_key = True
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assert_diagnostic(r, "key_outcome_unknown", "after_key")
+        self.assertIsNone(r["key_sent"])
+        self.assertEqual(len(self.operations("keys")), 1)
 
     def test_schema_only_enter(self):
         # Static check so the regression suite does not depend on an installed MCP.
