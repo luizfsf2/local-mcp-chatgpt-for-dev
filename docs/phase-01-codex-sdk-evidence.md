@@ -25,3 +25,32 @@ Referências: https://learn.chatgpt.com/docs/config-file/config-reference e http
 
 ## Próximo gate operacional
 Operador cria e autoriza worktree separado para a fase 01 e perfil de teste dedicado. Preparar dependências nesse ambiente sem reutilizar segredos ou alterar instalação atual. Validar configurações em duas etapas: primeiro checagem estática/CLI help sem inicializar App Server; depois inicialização controlada sem inferência, apenas quando ambiente e política forem aprovados. P02/P03 exigem confirmação de conta, configuração efetiva e ausência de capacidades externas não autorizadas. Se não verificável, parar. P04 exige aprovação de consumo e condições de isolamento compatíveis com dados sintéticos.
+
+## Atualização de evidências — 2026-12-10
+
+Escopo: SDK/CLI 0.175.0 no worktree dedicado da Fase 01. P01 confirmado pelo agente local (venv exclusiva, Python 3.12.4, pip check aprovado). P02/P03 consultados manualmente pelo operador; resultados sanitizados fornecidos na conversa. Não são resultados de CI nem provas independentes de confinamento.
+
+### Transporte
+| Prova | Agente Codex externo | Operador manual |
+|---|---|---|
+| Pipes sintéticos Python | PASS após correção LF/CRLF | PASS |
+| Binário --version | PASS | PASS |
+| App-server initialize nativo | APP_INIT_TRANSPORT_CLOSED | APP_INIT_OK |
+| SDK initialize | INIT_TRANSPORT_CLOSED | INIT_OK |
+
+Nenhum timeout nem turno de inferência. O stderr nativo/SDK manual incluiu STDERR_CONFIG_ERROR e STDERR_UNCLASSIFIED, ainda não investigados. O SDK manual retornou SERVER_EXIT_1 após limpeza, não necessariamente saída natural. A diferença de ambiente foi demonstrada; a causa raiz específica do fechamento no agente externo não foi determinada. Não ampliar permissões para reproduzir. Arquivos experimentais locais relatados: scripts/diagnose_codex_initialize.py, scripts/differential_codex_transport.py, tests/test_codex_initialize_diagnostic.py (dois testes sintéticos de sanitização aprovados segundo o agente). Ainda não publicados ou revisados independentemente.
+
+### P02 — PASS no escopo da PoC
+- CLI manual: Logged in using ChatGPT.
+- SDK manual: INITIALIZE_OK; account_read({"refreshToken": false}) confirmou tipo chatgpt. Nenhum refresh explícito solicitado. O teste removeu OPENAI_API_KEY e CODEX_API_KEY do ambiente do subprocesso.
+- Perfil dedicado autorizado; nenhuma credencial ou identificador pessoal incluído neste registro. Não equivale a aprovação de cobrança ou autorização de uso em produção.
+
+### P03 — PARCIAL
+- config/read manual confirmou forced_login_method=chatgpt, approval_policy=never, sandbox_mode=read-only, web_search=disabled e zero servidores MCP configurados.
+- apps_disabled=null: não confirmado pela resposta.
+- CLI features list mostrou apps, plugins, remote_plugin, multi_agent (deprecated), hooks, browser_use, browser_use_external, browser_use_full_cdp_access, computer_use, image_generation, goals, skill_mcp_dependency_install, daemon_auto_start e daemon_updates habilitados; memories, multi_agent_v2 e network_proxy desabilitados. Flags habilitadas não provam disponibilidade efetiva de ferramentas.
+- Operador recebeu instruções de desativação no perfil de teste, mas não forneceu ainda o resultado da alteração. Não presumir execução. Verificar estado efetivo e demais integrações antes de aprovar P03.
+- Rede, confinamento de leitura/escrita e subprocessos continuam sem comprovação efetiva. P08 obrigatório antes de produção.
+- O baseline candidato, provisionamento automatizado e validações de produção estão formalizados no gate de promoção em docs/phase-01-runtime-poc.md. Ainda não implementados.
+
+P04-P10 não iniciados. P04 depende da conclusão de P03, ambiente sintético isolado e aprovação explícita de consumo. Nenhuma inferência adicional autorizada por este registro.
