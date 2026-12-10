@@ -55,9 +55,15 @@ O fallback reconhece, além de Codex nativo, o foreground `node.exe` somente com
 
 Somente para rascunho de uma linha integralmente visível e idêntico à mensagem enviada, a comparação antes/depois admite duas transições unidirecionais observadas: desaparecimento do logotipo completo e exato da tela inicial, na posição conhecida após o banner da versão 0.175.0 e o cwd Windows, e desaparecimento do texto exato de atalhos quando o aviso `⚠ 1 warning · f2 to view` permanece inalterado (exceto alinhamento horizontal). Todo o restante, incluindo o rodapé Context, o texto do rascunho, o banner e o cwd, deve coincidir. Não há remoção genérica de desenhos, menus, avisos ou texto. A regra não se aplica à colagem opaca. O hash da tela preenchida continua integral, sem essa normalização, na revalidação antes de Enter. Os testes reproduzem duas capturas reais sanitizadas, incluindo a tela vazia de outra sessão da mesma versão e a tela preenchida do canário; não equivalem à confirmação da execução real da tecla.
 
+#### Submissão explícita em viewport estreito (hotfix 5)
+
+Quando a prova estrita do hotfix 4 não corresponde, o bridge pode emitir um token `pending` com `draft_evidence: "visible_explicit"` e diagnóstico `visible_explicit_only`. Essa via nunca envia Enter automaticamente, mesmo com `auto_submit_pending=true`. Exige `allow_send` e `allow_submit_keys`, o composer vazio prévio, conteúdo integral de uma única linha idêntico à mensagem, identidade/turno/status inalterados e rodapé conhecido com o cwd Windows autorizado. A quebra de linha só é aceita dentro do caminho exato do cwd; o contexto, título, worktree, branch e aviso observado devem permanecer iguais. O texto de atalhos pode desaparecer. O histórico pode perder no máximo oito linhas iniciais não vazias, mantendo pelo menos três linhas finais idênticas; inserções, substituições e recaps novos não são aceitos. Nenhuma colagem opaca usa esta via.
+
+O cliente deve chamar `send_key(session, "enter", submission_id)` uma única vez antes da expiração, após receber esse retorno. O identificador continua vinculado à sessão/projeto/processo e ao hash integral da tela preenchida, revalidado imediatamente antes de Enter. A regra não permite reaproveitar rascunhos anteriores ao restart, gerar tokens retroativos, aprovar menus ou enviar outras teclas. Os testes usam o rodapé e a mensagem observados no painel estreito de t1k, com histórico representativo sanitizado; não são uma captura integral pareada. Layouts desconhecidos continuam exigindo intervenção humana.
+
 #### Diagnóstico estruturado (hotfix 2)
 
-Os retornos de submissão de `send_message` e da tentativa autorizada de `send_key` incluem `submission_diagnostic`: `code` (código estável), `phase` (eligibility, before_send, after_send, pending, before_key ou after_key) e, quando aplicável, `fields` (somente nomes fixos de campos do esquema). Exemplo: `{"code":"metadata_missing","phase":"eligibility","fields":["status_ms"]}`. O diagnóstico indica a primeira condição impeditiva observada, não uma lista exaustiva de problemas. Não contém valores de metadados, conteúdo da tela, mensagens, identificadores de submissão ou exceções brutas. As validações não foram relaxadas.
+Os retornos de submissão de `send_message` e da tentativa autorizada de `send_key` incluem `submission_diagnostic`: `code` (código estável), `phase` (eligibility, before_send, after_send, pending, before_key ou after_key) e, quando aplicável, `fields` (somente nomes fixos de campos do esquema). Exemplo: `{"code":"metadata_missing","phase":"eligibility","fields":["status_ms"]}`. O diagnóstico indica a primeira condição impeditiva observada, não uma lista exaustiva de problemas. Não contém valores de metadados, conteúdo da tela, mensagens, identificadores de submissão ou exceções brutas. As regras de comparação específicas de cada hotfix estão descritas acima.
 
 | Código | Significado |
 | --- | --- |
@@ -69,7 +75,7 @@ Os retornos de submissão de `send_message` e da tentativa autorizada de `send_k
 | composer_mismatch / snapshot_changed | Composer não corresponde ou estado mudou |
 | send_status_not_idle / turn_mismatch / send_result_unconfirmed | Retorno do Core não permite correlacionar submissão |
 | opaque_disabled / pending_capacity | Colagem opaca desabilitada ou capacidade de pendências atingida |
-| auto_submit_disabled / opaque_manual_only / auto_submit_ready | Situação da tentativa automática para um rascunho pendente |
+| auto_submit_disabled / opaque_manual_only / visible_explicit_only / auto_submit_ready | Situação da tentativa automática para um rascunho pendente |
 | submission_expired | Identificador expirado |
 | started_by_hc / key_sent_unconfirmed / key_outcome_unknown | Início reportado pelo Core / Enter enviado sem confirmação de início / resultado da tecla incerto |
 
