@@ -144,18 +144,76 @@ def _composer_index(lines: tuple[str, ...]) -> int | None:
     return index
 
 
+_CODEX_STARTUP_BANNER = "  >_ OpenAI Codex (v0.175.0)"
+_CODEX_SHORTCUTS = "← for agents · ? for shortcuts"
+_CODEX_WARNING = "⚠ 1 warning · f2 to view"
+# Exact decorative startup logo observed in a real, empty Windows composer.
+_CODEX_STARTUP_ART = (
+    "⣀⣤⣤⣤⣀⣀",
+    "⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣦⣤⣤⣤⣤⣤⣤⡀",
+    "⢀⣾⣿⣿⠿⠋⠉⠉⢉⣭⣿⣿⣿⣿⣿⠿⣿⣿⣿⣿⣷⣄",
+    "⣀⣾⣿⣿⠃ ⣀⣴⣾⣿⣿⡿⠟⠋ ⣀⡀ ⠈⠙⢿⣿⣿⣧",
+    "⣀⣶⣿⣿⣿⣿⡇ ⢸⣿⣿⡿⠛⠉⢀⣠⣴⣿⣿⣿⣷⣦⣀⠈⢻⣿⣿⡇",
+    "⣰⣿⣿⡿⢿⣿⣿⡇ ⢸⣿⣿⢀⣤⣶⣿⣿⣿⠟⠛⠻⣿⣿⣿⣿⣮⣿⣿⡷",
+    "⢰⣿⣿⡟⠁⢸⣿⣿⡇ ⢸⣿⣿⣿⣿⠿⠿⣿⣿⣿⣦⣄⡀⠈⠛⠿⣿⣿⣿⣧⡀",
+    "⣾⣿⣿⠃ ⢸⣿⣿⡇ ⢸⣿⣿⠋⠁  ⠈⠙⢻⣿⣿⣿⣶⣤⡀ ⠹⢿⣿⣷⡄",
+    "⢸⣿⣿⣇ ⠸⣿⣿⣷⣦⣼⣿⣿      ⢸⣿⣿⠻⢿⣿⣿⡇ ⠘⣿⣿⣿",
+    "⠈⢿⣿⣿⣦⡀⠈⠛⠿⣿⣿⣿⣿⣄⡀  ⢀⣠⣼⣿⣿  ⣿⣿⡇  ⣿⣿⣿⠇",
+    "⢻⣿⣿⣿⣷⣦⣀⠈⠙⠻⣿⣿⣿⣶⣶⣿⣿⣿⣿⣿  ⣿⣿⡇ ⣠⣿⣿⣿",
+    "⢸⣿⣿⡿⢿⣿⣿⣿⣦⣠⣴⣿⣿⣿⡿⠟⠋⢸⣿⣿  ⣿⣿⣷⣴⣿⣿⣿⠃",
+    "⠘⣿⣿⣷ ⠈⠛⢿⣿⣿⣿⠿⠋⠉ ⣠⣴⣿⣿⣿  ⣿⣿⣿⣿⣿⠟⠁",
+    "⠻⣿⣿⣿⣤⣀ ⠈⠉ ⢀⣤⣶⣿⣿⣿⠿⠟⠁ ⣰⣿⣿⡟⠋⠁",
+    "⠈⠿⣿⣿⣿⣿⣶⣾⣿⣿⣿⣿⠟⠋⠁  ⣠⣼⣿⣿⡟",
+    "⠙⠛⠛⠛⠻⠛⢿⣿⣿⣿⣿⣷⣾⣿⣿⣿⡿⠏",
+    "⠈⠙⠛⠿⠿⠿⠿⠛⠉",
+)
+
+
+def _visible_draft_delta(before: tuple[str, ...], after: tuple[str, ...],
+                         index: int, message: str) -> bool:
+    """Allow only observed, one-way UI transitions around an exact draft."""
+    prefix = before[:index]
+    footer = before[index + 1:]
+    # The full exact startup logo can disappear only from the startup layout:
+    # banner, cwd, decorative art, composer. No text or partial art is ignored.
+    prefixes = [prefix]
+    if (len(prefix) == len(_CODEX_STARTUP_ART) + 2
+            and prefix[0] == _CODEX_STARTUP_BANNER
+            and prefix[1].startswith("     ")
+            and _windows_path(prefix[1].strip()) is not None
+            and tuple(line.lstrip(" ") for line in prefix[2:]) == _CODEX_STARTUP_ART):
+        prefixes.append(prefix[:2])
+    # The shortcut hint disappears when text is typed. The single observed
+    # warning stays intact; only its horizontal alignment may change.
+    for candidate in prefixes:
+        i = len(candidate)
+        if (after[:i] != candidate or len(after) <= i
+                or after[i] != "› " + message):
+            continue
+        tail = after[i + 1:]
+        if tail == footer:
+            return True
+        if (len(footer) == 2 and len(tail) == 2
+                and footer[0] == tail[0]
+                and re.fullmatch(r" *" + re.escape(_CODEX_SHORTCUTS)
+                                 + r" +" + re.escape(_CODEX_WARNING), footer[1])
+                and re.fullmatch(r" *" + re.escape(_CODEX_WARNING), tail[1])):
+            return True
+    return False
+
+
 def _draft_match(before: tuple[str, ...], after: tuple[str, ...], message: str) -> str | None:
     index = _composer_index(before)
-    if index is None or len(before) != len(after):
-        return None
-    if before[:index] != after[:index] or before[index + 1:] != after[index + 1:]:
+    if index is None:
         return None
     # Exact visible, single-line natural-language input only for automatic Enter.
-    if message == message.strip() and "\n" not in message and after[index] == "› " + message:
+    if (message == message.strip() and "\n" not in message
+            and _visible_draft_delta(before, after, index, message)):
         return "visible"
-    # Opaque paste is not content verification. Only an explicit local opt-in
-    # can make it eligible for a separate, non-automatic send_key call.
-    if after[index] == f"› [Pasted Content {len(message)} chars]":
+    # Opaque paste retains the original strict comparison; no UI exceptions.
+    if (len(before) == len(after) and before[:index] == after[:index]
+            and before[index + 1:] == after[index + 1:]
+            and after[index] == f"› [Pasted Content {len(message)} chars]"):
         return "opaque"
     return None
 
