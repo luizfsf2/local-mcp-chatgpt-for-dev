@@ -218,6 +218,75 @@ def _draft_match(before: tuple[str, ...], after: tuple[str, ...], message: str) 
     return None
 
 
+def _local_footer(lines: tuple[str, ...], cwd: object) -> tuple[str, str] | None:
+    """Recognize the observed context footer, including a wrap inside its cwd.
+
+    Do not join arbitrary lines: only the exact authorized Windows path can
+    cross the line boundary. No menu, extra text row or changed warning.
+    """
+    if _windows_path(cwd) is None or len(lines) not in (2, 3):
+        return None
+    context = lines[0]
+    head = re.match(r"  Context (?:100|[0-9]{1,2})% used · monthly "
+                    r"(?:100|[0-9]{1,2})% left · [A-Za-z0-9._-]+ "
+                    r"(?:low|medium|high|xhigh|minimal) · ", context)
+    if head is None:
+        return None
+    rest = context[head.end():]
+    if len(lines) == 3:
+        if (not rest or len(rest) >= len(cwd) or not cwd.startswith(rest)
+                or not lines[1].startswith("  ")):
+            return None
+        rest += lines[1][2:]
+    if not rest.startswith(cwd + " · "):
+        return None
+    # The observed footer ends with worktree and branch, optionally a title.
+    fields = rest[len(cwd) + 3:].split(" · ")
+    if len(fields) not in (2, 3) or not all(fields):
+        return None
+    if not all(re.fullmatch(r"[A-Za-z0-9_./-]+", field) for field in fields[-2:]):
+        return None
+    if re.fullmatch(r" *" + re.escape(_CODEX_WARNING), lines[-1]):
+        mode = "warning"
+    elif re.fullmatch(r" *" + re.escape(_CODEX_SHORTCUTS)
+                      + r" +" + re.escape(_CODEX_WARNING), lines[-1]):
+        mode = "shortcuts"
+    else:
+        return None
+    return context[:head.end()] + rest, mode
+
+
+def _explicit_visible_delta(before: tuple[str, ...], after: tuple[str, ...],
+                            message: str, cwd: object) -> bool:
+    """Manual-only fallback: exact draft and footer, bounded top clipping.
+
+    History may lose up to eight leading nonblank rows as the viewport
+    scrolls. It may not gain or replace rows. Retain at least three identical
+    rows when clipping; never discard text near the composer.
+    """
+    if message != message.strip() or "\n" in message:
+        return False
+    index = _composer_index(before)
+    if index is None:
+        return False
+    footer = _local_footer(before[index + 1:], cwd)
+    if footer is None:
+        return False
+    for i in range(max(0, len(after) - 4), len(after) - 2):
+        if after[i] != "› " + message:
+            continue
+        tail = _local_footer(after[i + 1:], cwd)
+        if tail is None or tail[0] != footer[0]:
+            continue
+        if footer[1] != tail[1] and (footer[1], tail[1]) != ("shortcuts", "warning"):
+            continue
+        old, new = before[:index], after[:i]
+        removed = len(old) - len(new)
+        if old == new or (0 < removed <= 8 and len(new) >= 3 and old[removed:] == new):
+            return True
+    return False
+
+
 def _screen_digest(lines: tuple[str, ...]) -> str:
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
@@ -662,6 +731,9 @@ class Bridge:
             output["submission_diagnostic"] = diagnostic or _diagnostic("snapshot_changed", "after_send")
             return output
         kind = _draft_match(before[2], after[2], message)
+        # The more tolerant viewport proof can issue a token, never auto-Enter.
+        if kind is None and _explicit_visible_delta(before[2], after[2], message, after[1][2]):
+            kind = "visible_explicit"
         if kind is None:
             output["submission_diagnostic"] = _diagnostic("composer_mismatch", "after_send")
             return output
@@ -680,6 +752,7 @@ class Bridge:
         output.update(submission_state="pending", submission_id=token, draft_evidence=kind,
                       submission_diagnostic=_diagnostic(
                           "opaque_manual_only" if kind == "opaque" else
+                          "visible_explicit_only" if kind == "visible_explicit" else
                           "auto_submit_ready" if self.auto_submit_pending else "auto_submit_disabled",
                           "pending"))
         self._submission_audit(address, "pending_" + kind)
