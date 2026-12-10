@@ -47,6 +47,26 @@ Claude inicia com UUID explícito e recupera com `claude --resume <UUID>`; Codex
 
 O `hc send` já tenta pressionar Enter. O campo `submission_state` distingue `started` (reportado pelo Core), `unconfirmed`, `manual_required`, `pending`, `key_sent_unconfirmed` e `key_outcome_unknown`. Aceite não é confirmação de início nem conclusão. Não reenviar automaticamente após timeout.
 
+#### Diagnóstico estruturado (hotfix 2)
+
+Os retornos de submissão de `send_message` e da tentativa autorizada de `send_key` incluem `submission_diagnostic`: `code` (código estável), `phase` (eligibility, before_send, after_send, pending, before_key ou after_key) e, quando aplicável, `fields` (somente nomes fixos de campos do esquema). Exemplo: `{"code":"metadata_missing","phase":"eligibility","fields":["status_ms"]}`. O diagnóstico indica a primeira condição impeditiva observada, não uma lista exaustiva de problemas. Não contém valores de metadados, conteúdo da tela, mensagens, identificadores de submissão ou exceções brutas. As validações não foram relaxadas.
+
+| Código | Significado |
+| --- | --- |
+| submit_disabled / agent_unsupported / message_ineligible | Fallback desabilitado ou agente/mensagem fora do escopo |
+| foreground_unverified / metadata_missing | Identidade positiva do processo ou metadados exigidos não comprovados (campos ausentes, inválidos ou incompatíveis) |
+| session_not_idle / status_kind_unverified | Estado incompatível com a submissão |
+| authorization_unverified / authorization_revoked | Autorização não comprovada ou revogada |
+| screen_read_failed / screen_unverified | Leitura falhou ou tela não é verificável |
+| composer_mismatch / snapshot_changed | Composer não corresponde ou estado mudou |
+| send_status_not_idle / turn_mismatch / send_result_unconfirmed | Retorno do Core não permite correlacionar submissão |
+| opaque_disabled / pending_capacity | Colagem opaca desabilitada ou capacidade de pendências atingida |
+| auto_submit_disabled / opaque_manual_only / auto_submit_ready | Situação da tentativa automática para um rascunho pendente |
+| submission_expired | Identificador expirado |
+| started_by_hc / key_sent_unconfirmed / key_outcome_unknown | Início reportado pelo Core / Enter enviado sem confirmação de início / resultado da tecla incerto |
+
+Um bloqueio antes do envio por composer ou snapshot não verificável retorna `accepted_by_hc: false`, `submission_state: "not_sent"` e diagnóstico, sem transmitir mensagem nem tecla. Isso substitui a exceção genérica nesses casos. As recusas de autorização inicial, argumentos inválidos e identificadores inválidos continuam sendo erros de ferramenta, sem expor detalhes sensíveis. `manual_required` após aceite não autoriza reenviar nem contornar a proteção. Nenhum desses códigos comprova conclusão da tarefa.
+
 Opções locais em config.json (todas false por padrão):
 
 - `allow_submit_keys`: habilita somente o fallback de Enter para Codex, com allow_send ativo; não permite teclado genérico.
