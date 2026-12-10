@@ -37,8 +37,54 @@ Operador cadastra localmente um worktree descartável do próprio gateway; nunca
 ## Notas de implementação
 Codex Python: `Codex` ou `AsyncCodex`, `thread_start`, `thread_resume`, `Thread.turn` para eventos/interrupção, `TurnResult.status` para estado terminal. Preservar perfil e cwd na retomada. Configurar explicitamente políticas de aprovação e sandbox em cada turno; o padrão documentado de aprovação pode ser auto_review e não deve ser aceito implicitamente. Tratar conteúdo de outro agente via `ExternalMessage` quando apropriado, sem conferir autoridade de usuário. O SDK não substitui isolamento do SO. Antes de enviar qualquer prompt, validar o método de autenticação e a política de cobrança. Não executar P04-P10 automaticamente via CI público.
 
+## Gate obrigatório de promoção para produção (decisão de 2026-12-10)
+
+O perfil de teste não será promovido nem reutilizado automaticamente. A configuração aprovada na PoC será convertida em política versionada, provisionamento reproduzível e verificação obrigatória pelo backend. Nenhuma dependência da memória de um agente ou de uma configuração manual anterior.
+
+### Provisionamento e execução
+- O operador cria e autentica cada CODEX_HOME de produção dedicado, distinto do perfil pessoal, da PoC e de outros agentes; nunca copiar credenciais, exibir tokens ou fazer fallback para API. Identidade e autorização registradas sem segredos.
+- Registro de agentes vincula perfil, runtime/binário/SDK fixados por versão, branch/worktree e diretórios canônicos autorizados. Rejeitar caminhos ambíguos, links/junctions não autorizados e divergências de identidade. Não aceitar caminhos arbitrários do cliente MCP.
+- Worker inicia o SDK diretamente em contexto dedicado e restrito, não dentro de outra sessão Codex. Ambiente mínimo explícito; remover variáveis de chaves API do subprocesso sem revelar valores. Não herdar perfil pessoal. Separar diretórios de estado autorizados do worktree e dos artefatos. A execução manual bem-sucedida não autoriza um worker irrestrito.
+- Provisionamento idempotente, com preflight, revisão de alterações e preservação de credenciais; não sobrescrever silenciosamente configuração existente. Aplicar controles explícitos também no startup e em cada thread/retomada. Não aceitar `auto_review` implícito. Atualização de versão exige revalidação.
+
+### Baseline de segurança (Codex 0.175.0)
+Políticas obrigatórias para o perfil restrito da PoC e baseline candidato de produção: `forced_login_method="chatgpt"`, `approval_policy="never"`, `sandbox_mode="read-only"`, `web_search="disabled"`; SDK com `ApprovalMode.deny_all` e `Sandbox.read_only` explicitamente. Qualquer capacidade de escrita futura requer política específica, autorização e testes de confinamento; nunca relaxar silenciosamente.
+
+Servidores MCP externos ao agente: zero por padrão. Integrações e automações não autorizadas: desativar explicitamente as flags disponíveis na versão validada. Lista observada na CLI 0.175.0, proposta para a configuração restritiva:
+
+```toml
+[features]
+apps = false
+plugins = false
+remote_plugin = false
+multi_agent = false
+multi_agent_v2 = false
+hooks = false
+browser_use = false
+browser_use_external = false
+browser_use_full_cdp_access = false
+computer_use = false
+image_generation = false
+goals = false
+skill_mcp_dependency_install = false
+memories = false
+network_proxy = false
+daemon_auto_start = false
+daemon_updates = false
+```
+
+A lista é baseline candidato, não certificação de que todas as flags sejam suficientes ou necessárias em versões futuras. `multi_agent` consta como deprecated na CLI observada. Verificar aliases, dependências e mecanismos adicionais (incluindo configuração herdada, skills, conectores e plugins) na versão instalada. Valores ausentes, desconhecidos ou não verificáveis em controles obrigatórios bloqueiam o startup; não presumir que default ou flag desativada prova ausência de ferramentas. Não desativar controles de segurança internos indiscriminadamente.
+
+### Verificação fail-closed e critérios de aceite
+1. Validar identidade, versão, caminhos, configuração local e ambiente antes de iniciar o runtime; rejeitar desvio sem corrigir silenciosamente.
+2. Inicializar com timeout e sem inferência; confirmar autenticação autorizada usando account/read sem refresh explícito e sem fallback; consultar config/read e o estado efetivo das funcionalidades. Não expor respostas integrais, tokens ou identificadores pessoais. Divergência, ausência de campo obrigatório ou erro de transporte bloqueia qualquer turno.
+3. Confirmar ausência de integrações não autorizadas e aplicar as políticas explícitas à criação/retomada de threads. Não enviar prompt até os gates aplicáveis estarem aprovados e o consumo autorizado.
+4. Aplicar isolamento do SO ao worker e aos processos filhos. Read-only não prova confinamento de leitura, rede, subprocessos, symlinks/junctions nem isolamento das credenciais. Testes P08 com dados sintéticos são obrigatórios antes de produção, inclusive tentativas de acesso fora das raízes permitidas, rede de ferramentas e processos; distinguir tráfego de inferência autorizado.
+5. Testes automatizados de provisionamento, divergência de perfil, configuração ausente, flags habilitadas, versão incompatível, falha do runtime, retomada e ausência de fallback. CI usa mocks/dados sintéticos, nunca credenciais ou inferência real. Logs somente códigos sanitizados e estados verificáveis.
+6. Promoção exige gates P01–P09 aplicáveis aprovados, revisão dos termos/cobrança, continuidade humana, rollback e aceite explícito do operador; P10 permanece condicionado à autorização do runtime Claude. Documentar baseline e evidências por perfil/versão. Manter o legado restrito até o aceite.
+
 ## Evidências esperadas
 Registrar PASS/FAIL/BLOCKED, versão, duração, modo de autenticação sem identificadores pessoais, estado terminal, resultados de canários e confirmação de continuidade humana. Relatórios locais; IDs nativos somente no registro protegido do backend. Não declarar segurança ou ausência de custo com base em documentação. Sem gate aprovado, manter runtime legado e restringir capacidades.
 
 ## Estado atual
-P01-P10 pendentes. Fase 00 requer regressão verde e teste real do Herdr App. A PoC ainda não foi executada e não representa migração aprovada.
+Atualização de 2026-12-10: P01 e P02 aprovados no escopo da PoC; P03 parcial (políticas efetivas e zero MCP confirmados, integrações ainda pendentes de validação). P04-P10 não iniciados. A inicialização manual funcionou; a inicialização aninhada no agente falhou. Consultar docs/phase-01-codex-sdk-evidence.md para evidências e limitações. A PoC não representa migração nem produção aprovadas.
