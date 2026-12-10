@@ -9,6 +9,7 @@ from unittest.mock import patch
 from herdr_bridge import Bridge, BridgeError
 from herdr_bridge.core import (
     _PENDING_SUBMISSIONS, _submission_identity_check, _submission_lines, _draft_match,
+    _explicit_visible_delta,
 )
 from test_bridge import FakeHC
 
@@ -21,6 +22,27 @@ EMPTY = "Codex banner\n\n› Ask Codex to do anything\n  Context 0% used · mont
 OBSERVED_EMPTY = "\n  >_ OpenAI Codex (v0.175.0)\n     D:\\Work\\project\n\n                                                                                               ⣀⣤⣤⣤⣀⣀\n                                                                                            ⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣦⣤⣤⣤⣤⣤⣤⡀\n                                                                                          ⢀⣾⣿⣿⠿⠋⠉⠉⢉⣭⣿⣿⣿⣿⣿⠿⣿⣿⣿⣿⣷⣄\n                                                                                         ⣀⣾⣿⣿⠃ ⣀⣴⣾⣿⣿⡿⠟⠋ ⣀⡀ ⠈⠙⢿⣿⣿⣧\n                                                                                      ⣀⣶⣿⣿⣿⣿⡇ ⢸⣿⣿⡿⠛⠉⢀⣠⣴⣿⣿⣿⣷⣦⣀⠈⢻⣿⣿⡇\n                                                                                     ⣰⣿⣿⡿⢿⣿⣿⡇ ⢸⣿⣿⢀⣤⣶⣿⣿⣿⠟⠛⠻⣿⣿⣿⣿⣮⣿⣿⡷\n                                                                                    ⢰⣿⣿⡟⠁⢸⣿⣿⡇ ⢸⣿⣿⣿⣿⠿⠿⣿⣿⣿⣦⣄⡀⠈⠛⠿⣿⣿⣿⣧⡀\n                                                                                    ⣾⣿⣿⠃ ⢸⣿⣿⡇ ⢸⣿⣿⠋⠁  ⠈⠙⢻⣿⣿⣿⣶⣤⡀ ⠹⢿⣿⣷⡄\n                                                                                    ⢸⣿⣿⣇ ⠸⣿⣿⣷⣦⣼⣿⣿      ⢸⣿⣿⠻⢿⣿⣿⡇ ⠘⣿⣿⣿\n                                                                                    ⠈⢿⣿⣿⣦⡀⠈⠛⠿⣿⣿⣿⣿⣄⡀  ⢀⣠⣼⣿⣿  ⣿⣿⡇  ⣿⣿⣿⠇\n                                                                                      ⢻⣿⣿⣿⣷⣦⣀⠈⠙⠻⣿⣿⣿⣶⣶⣿⣿⣿⣿⣿  ⣿⣿⡇ ⣠⣿⣿⣿\n                                                                                      ⢸⣿⣿⡿⢿⣿⣿⣿⣦⣠⣴⣿⣿⣿⡿⠟⠋⢸⣿⣿  ⣿⣿⣷⣴⣿⣿⣿⠃\n                                                                                      ⠘⣿⣿⣷ ⠈⠛⢿⣿⣿⣿⠿⠋⠉ ⣠⣴⣿⣿⣿  ⣿⣿⣿⣿⣿⠟⠁\n                                                                                       ⠻⣿⣿⣿⣤⣀ ⠈⠉ ⢀⣤⣶⣿⣿⣿⠿⠟⠁ ⣰⣿⣿⡟⠋⠁\n                                                                                        ⠈⠿⣿⣿⣿⣿⣶⣾⣿⣿⣿⣿⠟⠋⠁  ⣠⣼⣿⣿⡟\n                                                                                           ⠙⠛⠛⠛⠻⠛⢿⣿⣿⣿⣿⣷⣾⣿⣿⣿⡿⠏\n                                                                                                  ⠈⠙⠛⠿⠿⠿⠿⠛⠉\n\n› Ask Codex to do anything\n\n  Context 0% used · monthly 50% left · GPT-6-Luna xhigh · D:\\Work\\project · main · hotfix/v0.5-phase-00-submit\n  ← for agents · ? for shortcuts                                                                                                                                               ⚠ 1 warning · f2 to view\n"
 OBSERVED_FILLED = "\n  >_ OpenAI Codex (v0.175.0)\n     D:\\Work\\project\n\n› Responda apenas HOTFIX_OK. Nao use ferramentas.\n\n\n  Context 0% used · monthly 50% left · GPT-6-Luna xhigh · D:\\Work\\project · main · hotfix/v0.5-phase-00-submit\n                                                                                                                                                                               ⚠ 1 warning · f2 to view\n"
 OBSERVED_MESSAGE = "Responda apenas HOTFIX_OK. Nao use ferramentas."
+
+
+# Sanitized footer and message from the narrow t1k pane. History below is
+# representative, not a claim that two complete raw snapshots were retained.
+NARROW_CWD = r"D:\Work\herdr-agent-bridge-mcp-completo\phase-01"
+NARROW_MESSAGE = r"P02/P03 sem turno SDK: autorizado %LOCALAPPDATA%\HerdrAgentBridge\codex-poc-phase01."
+NARROW_HISTORY = (
+    "  Earlier task completed.",
+    "  The local SDK was installed.",
+    "  No runtime or inference was started.",
+    "  No credential or configuration contents",
+    "  were read.",
+)
+NARROW_CONTEXT = (
+    r"  Context 39% used · monthly 41% left · GPT-6-Luna xhigh · D:\Work\herdr-agent-bridge-mcp-",
+    r"  completo\phase-01 · Validar PoC do Codex SDK · phase-01 · refactor/v0.5-phase-01",
+)
+NARROW_HINT = "  ← for agents · ? for shortcuts" + " " * 30 + "⚠ 1 warning · f2 to view"
+NARROW_WARNING = " " * 60 + "⚠ 1 warning · f2 to view"
+NARROW_BEFORE = NARROW_HISTORY + ("› Ask Codex to do anything",) + NARROW_CONTEXT + (NARROW_HINT,)
+NARROW_AFTER = NARROW_HISTORY + ("› " + NARROW_MESSAGE,) + NARROW_CONTEXT + (NARROW_WARNING,)
 
 
 class SubmitHC(FakeHC):
@@ -479,6 +501,63 @@ class RestrictedSubmitTests(unittest.TestCase):
         self.assertNotIn("submission_id", r)
         self.assertFalse(self.operations("keys"))
 
+    def narrow_pending(self):
+        # Authorize the real temporary test project on either OS, then pass the
+        # captured Windows cwd to the viewport parser. All other checks are real.
+        self.cfg["auto_submit_pending"] = True
+        self.reload()
+        self.fake.read_output = "\n".join(NARROW_BEFORE)
+        self.fake.after_send = lambda: setattr(self.fake, "read_output", "\n".join(NARROW_AFTER))
+        def proof(before, after, message, cwd):
+            self.assertEqual(cwd, str(self.repo))
+            return _explicit_visible_delta(before, after, message, NARROW_CWD)
+        with patch("herdr_bridge.core._explicit_visible_delta", side_effect=proof):
+            r = self.bridge.send_message("t1", NARROW_MESSAGE)
+        self.assertEqual(r["submission_state"], "pending")
+        self.assertEqual(r["draft_evidence"], "visible_explicit")
+        self.assert_diagnostic(r, "visible_explicit_only", "pending")
+        self.assertFalse(self.operations("keys"))
+        return r["submission_id"]
+
+    def test_narrow_explicit_even_with_auto_enabled(self):
+        token = self.narrow_pending()
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assertTrue(r["key_sent"])
+        self.assertEqual(self.operations("keys"), [["keys", "--json", "t1", "enter"]])
+        with self.assertRaises(BridgeError):
+            self.bridge.send_key("t1", "enter", token)
+
+    def test_narrow_explicit_still_revalidates_full_screen(self):
+        token = self.narrow_pending()
+        self.fake.read_output = self.fake.read_output.replace("Earlier task completed", "New text")
+        r = self.bridge.send_key("t1", "enter", token)
+        self.assert_diagnostic(r, "snapshot_changed", "before_key")
+        self.assertFalse(self.operations("keys"))
+
+    def test_narrow_explicit_still_rejects_permission_state(self):
+        token = self.narrow_pending()
+        self.record["status"] = {"app": "codex", "state": "blocked", "kind": "permission"}
+        try:
+            r = self.bridge.send_key("t1", "enter", token)
+            self.assertFalse(r["key_sent"])
+        except BridgeError:
+            pass
+        self.assertFalse(self.operations("keys"))
+
+    def test_narrow_explicit_cannot_use_automatic_internal_path(self):
+        token = self.narrow_pending()
+        r = self.bridge._submit_pending("t1", token, automatic=True)
+        self.assert_diagnostic(r, "auto_submit_disabled", "before_key")
+        self.assertFalse(self.operations("keys"))
+
+    def test_narrow_explicit_expiration_is_enforced(self):
+        with patch("herdr_bridge.core.time.monotonic", return_value=100):
+            token = self.narrow_pending()
+        with patch("herdr_bridge.core.time.monotonic", return_value=161):
+            r = self.bridge.send_key("t1", "enter", token)
+        self.assert_diagnostic(r, "submission_expired", "before_key")
+        self.assertFalse(self.operations("keys"))
+
     def test_schema_only_enter(self):
         # Static check so the regression suite does not depend on an installed MCP.
         tree = ast.parse((Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8"))
@@ -556,6 +635,72 @@ class ObservedComposerDeltaTests(unittest.TestCase):
         before = self.before[:2] + self.before[-3:]
         after = self.before[:-3] + ("› " + OBSERVED_MESSAGE,) + self.before[-2:]
         self.assertIsNone(self.match(before=before, after=after))
+
+
+class ExplicitViewportTests(unittest.TestCase):
+    def proof(self, before=NARROW_BEFORE, after=NARROW_AFTER,
+              message=NARROW_MESSAGE, cwd=NARROW_CWD):
+        return _explicit_visible_delta(before, after, message, cwd)
+
+    def test_observed_wrapped_footer(self):
+        self.assertIsNone(_draft_match(NARROW_BEFORE, NARROW_AFTER, NARROW_MESSAGE))
+        self.assertTrue(self.proof())
+
+    def test_bounded_leading_history_clipping(self):
+        self.assertTrue(self.proof(after=NARROW_AFTER[2:]))
+        self.assertFalse(self.proof(after=NARROW_AFTER[3:]))
+        extra = tuple("Historical row " + str(i) for i in range(9))
+        self.assertFalse(self.proof(before=extra + NARROW_BEFORE))
+
+    def test_context_wrap_inside_path_only(self):
+        joined = NARROW_CONTEXT[0] + NARROW_CONTEXT[1][2:]
+        after = NARROW_HISTORY + ("› " + NARROW_MESSAGE, joined, NARROW_WARNING)
+        self.assertTrue(self.proof(after=after))
+        # The same text broken outside the known cwd is not a recognized layout.
+        i = joined.index("monthly")
+        wrong = NARROW_HISTORY + ("› " + NARROW_MESSAGE, joined[:i], "  " + joined[i:], NARROW_WARNING)
+        self.assertFalse(self.proof(after=wrong))
+
+    def test_reject_new_or_changed_history_including_recap(self):
+        for after in (
+            ("New row",) + NARROW_AFTER,
+            NARROW_AFTER[:1] + ("Changed row",) + NARROW_AFTER[2:],
+            NARROW_AFTER[:5] + ("  Recap: new content",) + NARROW_AFTER[5:],
+            NARROW_AFTER[:4] + NARROW_AFTER[5:],
+        ):
+            with self.subTest(after=after):
+                self.assertFalse(self.proof(after=after))
+
+    def test_reject_menus_or_extra_rows(self):
+        for extra in ("› Approve command", "  Permission required", "  1. Yes", "  [y/N]"):
+            for i in range(5, len(NARROW_AFTER) + 1):
+                with self.subTest(extra=extra, index=i):
+                    self.assertFalse(self.proof(after=NARROW_AFTER[:i] + (extra,) + NARROW_AFTER[i:]))
+
+    def test_reject_wrong_draft_and_unverified_paste(self):
+        for draft in ("› Different", "› " + NARROW_MESSAGE + " extra",
+                      "› [Pasted Content " + str(len(NARROW_MESSAGE)) + " chars]"):
+            self.assertFalse(self.proof(after=NARROW_AFTER[:5] + (draft,) + NARROW_AFTER[6:]))
+        self.assertFalse(self.proof(message=NARROW_MESSAGE + "\n"))
+
+    def test_reject_changed_footer_or_warning(self):
+        for old, new in (("39%", "40%"), ("41%", "40%"),
+                         ("phase-01 · refactor", "phase-02 · refactor"),
+                         ("⚠ 1 warning", "⚠ 2 warnings"),
+                         ("f2 to view", "f2 to approve")):
+            after = tuple(line.replace(old, new) for line in NARROW_AFTER)
+            self.assertFalse(self.proof(after=after))
+        self.assertFalse(self.proof(after=NARROW_AFTER[:-1]))
+        self.assertFalse(self.proof(cwd=r"D:\Other"))
+
+    def test_reject_reverse_hint_transition(self):
+        before = NARROW_BEFORE[:-1] + (NARROW_WARNING,)
+        after = NARROW_AFTER[:-1] + (NARROW_HINT,)
+        self.assertFalse(self.proof(before=before, after=after))
+
+    def test_reject_preexisting_draft(self):
+        before = NARROW_BEFORE[:5] + ("› Human draft",) + NARROW_BEFORE[6:]
+        self.assertFalse(self.proof(before=before))
 
 
 class WindowsNpmIdentityTests(unittest.TestCase):
