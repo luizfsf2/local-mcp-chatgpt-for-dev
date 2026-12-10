@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import secrets
@@ -55,6 +56,25 @@ def _diagnostic(code: str, phase: str, fields: tuple[str, ...] = ()) -> dict:
     return result
 
 
+def _windows_path(value: object) -> str | None:
+    """Normalize only ordinary, drive-absolute Windows paths; no traversal."""
+    if not isinstance(value, str) or not value or any(ord(ch) < 32 for ch in value):
+        return None
+    path = value.replace("/", "\\")
+    drive, tail = ntpath.splitdrive(path)
+    if not re.fullmatch(r"[A-Za-z]:", drive) or not tail.startswith("\\"):
+        return None
+    if any(part in (".", "..") for part in tail.split("\\")):
+        return None
+    return ntpath.normcase(ntpath.normpath(path))
+
+
+# Narrow compatibility for the observed system-wide Windows npm installation.
+# Do not accept arbitrary node scripts, flags, other install roots or shell wrappers.
+_CODEX_NODE_EXE = r"c:\program files\nodejs\node.exe"
+_CODEX_NODE_SCRIPT = r"c:\program files\nodejs\node_modules\@openai\codex\bin\codex.js"
+
+
 def _submission_identity_check(rec: dict, phase: str) -> tuple[tuple | None, dict | None]:
     """One source of truth for eligibility and its sanitized diagnostic."""
     def denied(code, fields=()):
@@ -64,7 +84,18 @@ def _submission_identity_check(rec: dict, phase: str) -> tuple[tuple | None, dic
     if not isinstance(fg, dict) or not isinstance(fg.get("name"), str):
         return denied("foreground_unverified", ("foreground.name",))
     name = fg["name"].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if name not in ("codex", "codex.exe"):
+    launcher = (name,)
+    if name == "node.exe":
+        argv = fg.get("argv")
+        if (not isinstance(argv, list) or len(argv) != 2
+                or _windows_path(argv[0]) != _CODEX_NODE_EXE
+                or _windows_path(argv[1]) != _CODEX_NODE_SCRIPT):
+            return denied("foreground_unverified", ("foreground.argv",))
+        cwd = _windows_path(rec.get("cwd"))
+        if cwd is None or _windows_path(fg.get("cwd")) != cwd:
+            return denied("foreground_unverified", ("foreground.cwd",))
+        launcher = (name, _CODEX_NODE_EXE, _CODEX_NODE_SCRIPT, cwd)
+    elif name not in ("codex", "codex.exe"):
         return denied("foreground_unverified", ("foreground.name",))
     numbers = (fg.get("pid"), rec.get("created_ms"), rec.get("turn"), rec.get("status_ms"))
     fields = ("foreground.pid", "created_ms", "turn", "status_ms")
@@ -85,7 +116,7 @@ def _submission_identity_check(rec: dict, phase: str) -> tuple[tuple | None, dic
             ("reported", rec.get("reported") is True),
         ) if not valid)
         return denied("metadata_missing", invalid)
-    return (rec.get("address"), rec.get("name"), rec.get("cwd"), *numbers), None
+    return (rec.get("address"), rec.get("name"), rec.get("cwd"), *numbers, launcher), None
 
 
 def _submission_identity(rec: dict) -> tuple | None:
@@ -564,7 +595,7 @@ class Bridge:
         if result.get("status") != "idle":
             output["submission_diagnostic"] = _diagnostic("send_status_not_idle", "after_send")
             return output
-        # identity tuple: address, name, cwd, foreground pid, created_ms, turn, status_ms
+        # identity tuple: address, name, cwd, foreground pid, created_ms, turn, status_ms, launcher
         if type(result.get("turn")) is not int or result["turn"] != before[1][5]:
             output["submission_diagnostic"] = _diagnostic("turn_mismatch", "after_send", ("turn",))
             return output
