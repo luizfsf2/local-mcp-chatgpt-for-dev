@@ -13,8 +13,12 @@ dependencies = [
   "prompt-toolkit>=3.0.43,<4",
 ]
 
+[project.optional-dependencies]
+pilot = ["openai-codex==0.175.0", "openai-codex-cli-bin==0.175.0"]
+
 [project.scripts]
 herdr-bridge = "herdr_bridge.tui:main"
+herdr-pilot = "herdr_bridge.dedicated_pilot:main"
 
 [tool.setuptools]
 packages = ["herdr_bridge"]
