@@ -20,3 +20,7 @@ dist/
 # Dedicated pilot local registry and state
 dedicated-agents.json
 .dedicated-pilot/
+
+# Local administrative registry lock and atomic-write staging
+dedicated-agents.json.provision.lock
+.dedicated-registry-*.tmp
