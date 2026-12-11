@@ -104,3 +104,5 @@ P08.2: caso independente isolation_inheritance adicionado à suíte para caracte
 Próxima arquitetura e gates: [phase-01-isolation-design.md](phase-01-isolation-design.md). P07.8 process_job PASS no CI e Windows local (2 ativos antes, 0 após término explícito; crash do supervisor/fechamento da última handle não testados). P08.3 depende de ambiente de isolamento autorizado; nenhuma mudança de firewall, ACL ou gate original nesta etapa.
 
 Atualização P07: recuperação pós-crash ativo e contenção por Job Object aprovadas nos cenários executados; P07 funcional concluído no escopo da PoC, sem certificação de contenção de produção. P08 permanece FAIL, P08.3 pendente. Ver evidências.
+
+P08.3: canário AppContainer + Job Object implementado e integrado à suíte, sem alteração local automática. Isolamento da entrada/artefatos, perfil sintético, token e rede loopback testáveis sem inferência. CI dedicado e execução local requerida; não declara P08 aprovado. Consultar phase-01-test-suite.md e phase-01-isolation-design.md.
