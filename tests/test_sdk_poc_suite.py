@@ -13,7 +13,7 @@ import sdk_poc as suite
 from sdk_poc_policy import (
     FLAGS, POLICIES, GateError, child_env, cli_flags, disabled,
     exception_code, message_turn, strict_path, terminal_status,
-    verify_account, verify_config,
+    verify_account, verify_config, verify_cli_flags,
 )
 
 
@@ -58,6 +58,33 @@ class PolicyTests(unittest.TestCase):
             verify_config(c, effective=True, cli={})
         with self.assertRaises(GateError):
             verify_config(c, effective=False)
+
+    def test_local_omission_requires_explicit_defer_and_cli_confirmation(self):
+        c = config()
+        del c["features"]["network_proxy"]
+        with self.assertRaisesRegex(GateError, "FEATURE_TOML_MISSING:network_proxy"):
+            verify_config(c, effective=False)
+        verify_config(c, effective=False, defer_unset=True)
+        flags = dict.fromkeys(FLAGS, False)
+        verify_cli_flags(flags)
+        verify_config(c, effective=True, cli=flags)
+        del flags["network_proxy"]
+        with self.assertRaisesRegex(GateError, "FEATURE_CLI_NOT_DISABLED:network_proxy"):
+            verify_cli_flags(flags)
+
+    def test_local_explicit_unsafe_value_is_not_deferred(self):
+        c = config()
+        c["features"]["apps"] = True
+        with self.assertRaisesRegex(GateError, "FEATURE_TOML_NOT_DISABLED:apps"):
+            verify_config(c, effective=False, defer_unset=True)
+
+    def test_effective_missing_feature_is_not_deferred(self):
+        c = config()
+        del c["features"]["apps"]
+        with self.assertRaisesRegex(GateError, "FEATURE_SDK_MISSING:apps"):
+            verify_config(c, effective=True, cli=dict.fromkeys(FLAGS, False))
+        with self.assertRaisesRegex(GateError, "INVALID_CONFIG_VALIDATION_MODE"):
+            verify_config(c, effective=True, defer_unset=True)
 
     def test_mcp_unknown_and_nonempty(self):
         for mcp in (None, [], {"unapproved": {}}, "disabled"):
@@ -186,6 +213,29 @@ class PlanTests(unittest.TestCase):
             suite.build_plan(args(case=["isolation"]))
         self.assertEqual(suite.build_plan(args(allow_isolation=True)),
                          ["transport", "config", "isolation"])
+
+    def test_worker_checks_cli_before_native_handshake(self):
+        with (patch.dict("os.environ", {}, clear=True),
+              patch.object(suite, "profile", return_value="dedicated"),
+              patch.object(suite, "version_preflight"),
+              patch.object(suite, "feature_preflight",
+                           side_effect=GateError("FEATURE_CLI_NOT_DISABLED:apps")),
+              patch.object(suite, "transport") as transport):
+            with self.assertRaisesRegex(GateError, "FEATURE_CLI_NOT_DISABLED:apps"):
+                suite.worker("transport", Path("."))
+            transport.assert_not_called()
+
+    def test_worker_requires_effective_sdk_before_inference(self):
+        with (patch.dict("os.environ", {suite.WORKER_INFERENCE: "1"}, clear=True),
+              patch.object(suite, "profile", return_value="dedicated"),
+              patch.object(suite, "version_preflight"),
+              patch.object(suite, "feature_preflight", return_value=dict.fromkeys(FLAGS, False)),
+              patch.object(suite, "effective_preflight",
+                           side_effect=GateError("FEATURE_SDK_MISSING:apps")),
+              patch.object(suite, "baseline_thread") as inference):
+            with self.assertRaisesRegex(GateError, "FEATURE_SDK_MISSING:apps"):
+                suite.worker("inference", Path("."))
+            inference.assert_not_called()
 
     def test_worker_refuses_inference_before_profile_access(self):
         with patch.dict("os.environ", {}, clear=True), patch.object(suite, "profile") as profile:
