@@ -542,8 +542,37 @@ def dedicated_panel(path):
         read_config, registry_view, preferred_profile, adopt_project,
         assert_no_legacy_terminal, registered_project,
     )
-    from .dedicated_pilot import perform, CANARY, safe_code
+    from .dedicated_pilot import perform, CANARY, safe_code, run_directory
+    from .dedicated_trace import read_trace
     from .dedicated_session import SessionStore
+
+    def show_result(agent, result):
+        folder = run_directory(agent, result["run_id"])
+        notice(json.dumps(result, ensure_ascii=False, indent=2)
+               + "\n\nLogs: " + str(folder))
+        if confirm("Visualizar log de diagnóstico desta execução?"):
+            notice(read_trace(folder), title="Diagnóstico SDK")
+
+    def show_logs(agent):
+        from .dedicated_registry import canonical_directory
+        from .dedicated_adapter import native_id
+        root = agent.artifacts / "runs"
+        if not root.exists():
+            notice("Nenhuma execução registrada.")
+            return
+        root = canonical_directory(str(root))
+        options = []
+        for folder in root.iterdir():
+            try:
+                native_id(folder.name)
+                canonical_directory(str(folder))
+                options.append((folder.name, folder.stat().st_mtime))
+            except (ValueError, OSError):
+                continue
+        selected = choose("Logs de execução", [(name, name) for name, _ in
+                          sorted(options, key=lambda item: item[1], reverse=True)[:30]])
+        if selected:
+            notice(read_trace(run_directory(agent, selected)), title="Diagnóstico SDK")
 
     def save_if_unchanged(previous, updated):
         if read_config(path) != previous:
@@ -595,13 +624,18 @@ def dedicated_panel(path):
             key = selected.removeprefix("agent:")
             agent = registry.agents[key]
             if not agent.enabled:
-                if confirm("Validar conta e políticas sem inferência e habilitar SDK se aprovado?\n"
+                action = choose(key, [("check", "Validar e habilitar SDK"),
+                                      ("logs", "Ver logs de execução"), ("back", "Voltar")])
+                if action == "logs":
+                    show_logs(agent)
+                    continue
+                if action == "check" and confirm("Validar conta e políticas sem inferência e habilitar SDK se aprovado?\n"
                            "Feche sessões Herdr deste worktree antes. "
                            "Não use o gateway antigo simultaneamente neste projeto."):
                     assert_no_legacy_terminal(agent, path)
                     result = perform(registered_project(key, "check", path=path), "check")
                     if result["status"] != "PASS" or result["session_blocked"]:
-                        notice(json.dumps(result, ensure_ascii=False))
+                        show_result(agent, result)
                         continue
                     import copy
                     updated = copy.deepcopy(data)
@@ -613,11 +647,14 @@ def dedicated_panel(path):
             action = choose(key, [
                 ("check", "Validar ambiente sem inferência"),
                 ("run", "Executar canário do piloto"),
+                ("logs", "Ver logs de execução"),
                 ("back", "Voltar"),
             ], f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}")
             if action == "check":
                 result = perform(registered_project(key, "check", path=path), "check")
-                notice(json.dumps(result, ensure_ascii=False))
+                show_result(agent, result)
+            elif action == "logs":
+                show_logs(agent)
             elif action == "run" and confirm("Executar um turno real na conta selecionada?\n"
                                              "Confirme consumo e autorização de uso."):
                 result = perform(registered_project(key, "run", path=path), "run", CANARY,
