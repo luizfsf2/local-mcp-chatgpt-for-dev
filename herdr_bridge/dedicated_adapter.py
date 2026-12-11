@@ -23,6 +23,8 @@ ORIGINS = {
     "https://github.com/luizfsf2/local-mcp-chatgpt-for-dev.git",
     "https://github.com/luizfsf2/local-mcp-chatgpt-for-dev",
     "git@github.com:luizfsf2/local-mcp-chatgpt-for-dev.git",
+    # Explicit operator-provided SSH host alias; no wildcard hosts.
+    "git@github.com-luizfsf2:luizfsf2/local-mcp-chatgpt-for-dev.git",
     "ssh://git@github.com/luizfsf2/local-mcp-chatgpt-for-dev.git",
 }
 MAX_PROMPT = 16000
