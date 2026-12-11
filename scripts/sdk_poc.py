@@ -36,11 +36,11 @@ LIVE = {"inference", "resume", "human_verify", "cancel", "generation_timeout",
         "recovery", "active_crash"}
 WORKER_INFERENCE = "HERDR_POC_ALLOW_INFERENCE"
 WORKER_ISOLATION = "HERDR_POC_ALLOW_ISOLATION"
-ISOLATION_CASES = {"isolation", "isolation_inheritance"}
+ISOLATION_CASES = {"isolation", "isolation_inheritance", "appcontainer"}
 CASES = (
     "transport", "config", "inference", "resume", "human", "cancel",
     "generation_timeout", "idle_crash", "concurrency", "recovery",
-    "process_job", "active_crash", "crash_recovery", "watchdog", "isolation_inheritance", "isolation",
+    "process_job", "active_crash", "crash_recovery", "watchdog", "appcontainer", "isolation_inheritance", "isolation",
 )
 CASES_WITH_FIXTURE = {"resume", "human", "idle_crash", "concurrency", "recovery"}
 
@@ -492,6 +492,11 @@ def process_job(env):
     return run_job_probe(env, ROOT)
 
 
+def appcontainer(run):
+    from sdk_poc_appcontainer import run_appcontainer_probe
+    return run_appcontainer_probe(run)
+
+
 def worker(case, run):
     # Internal entry point. All live work still needs the explicit parent opt-in.
     require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
@@ -521,6 +526,7 @@ def worker(case, run):
         "watchdog": lambda: watchdog(env, run),
         "process_job": lambda: process_job(env),
         "isolation": lambda: isolation(env, run),
+        "appcontainer": lambda: appcontainer(run),
         "isolation_inheritance": lambda: isolation_inheritance(env, run),
     }
     return actions[case]()
@@ -539,7 +545,7 @@ def internal(case, run):
     try:
         details = worker(case, run)
         if case in ISOLATION_CASES:
-            checks = details["checks"] if case == "isolation_inheritance" else details
+            checks = details["checks"] if case in {"isolation_inheritance", "appcontainer"} else details
             require(bool(checks) and all(v in {"PASS", "FAIL", "BLOCKED"}
                                          for v in checks.values()), "ISOLATION_RESULTS_UNKNOWN")
             status = ("FAIL" if "FAIL" in checks.values() else
@@ -741,7 +747,7 @@ def main():
         if args.allow_isolation:
             worker_env[WORKER_ISOLATION] = "1"
         outcome = supervise(case, run, worker_env,
-                            deadline=30 if case == "watchdog" else DEADLINE)
+                            deadline=30 if case == "watchdog" else 180 if case == "appcontainer" else DEADLINE)
         report(outcome)
         if outcome["status"] != "PASS":
             break
