@@ -14,7 +14,7 @@ import shutil
 from .core import Bridge, _state, _is_local_address
 from .dedicated_registry import (
     parse_registry, canonical_directory, require, overlaps, unique_object,
-    SDK_VERSION, valid_branch, DedicatedAgent, AGENT_ID,
+    SDK_VERSION, valid_branch, DedicatedAgent, AGENT_ID, validate_git_marker,
 )
 from .dedicated_profiles import discover_profiles, selected_profile
 from .profiles import profile_command
@@ -148,10 +148,7 @@ def adopt_project(data, name, profile, *, repository=REPOSITORY):
     branch = fixed_command(git, ["--no-optional-locks", "symbolic-ref", "--short", "HEAD"],
                            root, env)
     require(valid_branch(branch), "REGISTRY_BRANCH_INVALID_OR_SHARED")
-    marker = root / ".git"
-    require(marker.is_file() and not marker.is_symlink() and
-            not (getattr(marker.lstat(), "st_file_attributes", 0) & 0x400),
-            "REGISTRY_LINKED_WORKTREE_REQUIRED")
+    validate_git_marker(root)
     agent = DedicatedAgent(name, root, branch, profile, target, frozenset({"task"}), False)
     git_identity(agent, git, env, repository)
     existing = registry_view(data)
