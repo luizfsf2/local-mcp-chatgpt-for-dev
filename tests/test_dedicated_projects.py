@@ -131,6 +131,27 @@ class ProjectTests(unittest.TestCase):
             self.adopt()
         self.assertEqual(marker.read_text(), "preserve")
 
+    def test_hc_exit_diagnostic_is_sanitized(self):
+        from types import SimpleNamespace
+        from herdr_bridge.dedicated_trace import trace_file, read_trace
+        with (patch.object(projects.shutil, "which", return_value="fixture-hc"),
+              patch.object(projects.subprocess, "run", return_value=SimpleNamespace(
+                  returncode=9, stderr="named pipe private-secret", stdout="")),
+              trace_file(self.root, "worker")):
+            with self.assertRaisesRegex(RegistryError, "HERDR_COMMAND_EXIT:IPC_ERROR"):
+                projects.pilot_hc("hc", ["ls", "--all", "--json"])
+        trace = read_trace(self.root)
+        self.assertIn('"returncode": 9', trace)
+        self.assertIn("IPC_ERROR", trace)
+        self.assertNotIn("private-secret", trace)
+
+    def test_hc_missing_and_unapproved_command(self):
+        with patch.object(projects.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RegistryError, "HERDR_EXECUTABLE_NOT_FOUND"):
+                projects.pilot_hc("hc", ["ls", "--all", "--json"])
+        with self.assertRaisesRegex(RegistryError, "PILOT_HERDR_COMMAND_NOT_ALLOWED"):
+            projects.pilot_hc("hc", ["kill", "t1"])
+
     def test_legacy_terminal_gate(self):
         updated = self.adopt()
         agent = projects.registry_view(updated).agents["herdr_phase"]
