@@ -1,0 +1,186 @@
+"""Operator-only pilot CLI. Not connected to the MCP or legacy gateway."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import uuid
+
+from .dedicated_registry import RegistryError, load_registry, canonical_directory, require
+from .dedicated_adapter import (
+    REPOSITORY, MAX_PROMPT, native_id, prepare_adapter, open_writer, execute_turn,
+)
+from .dedicated_session import SessionStore, identity
+from .dedicated_supervisor import run_worker
+from .dedicated_policy import GateError, exception_code, strict_path
+
+REGISTRY = REPOSITORY / "dedicated-agents.json"
+CANARY = "Responda apenas HERDR_PILOT_OK. Não use ferramentas."
+MAX_JSON = 131072
+
+
+def safe_code(exc):
+    if isinstance(exc, RegistryError):
+        return str(exc)
+    return exception_code(exc)
+
+
+def registered(agent_id):
+    strict_path(REGISTRY)
+    require(REGISTRY.is_file(), "PILOT_REGISTRY_MISSING")
+    return load_registry(REGISTRY).resolve(agent_id, "task")
+
+
+def run_directory(agent, run_id, *, create=False):
+    native_id(run_id)
+    root = canonical_directory(str(agent.artifacts))
+    runs = root / "runs"
+    if create:
+        runs.mkdir(exist_ok=True)
+    canonical_directory(str(runs))
+    folder = runs / run_id
+    if create:
+        folder.mkdir()
+    return canonical_directory(str(folder))
+
+
+def write_json(path, value):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=True)
+
+
+def read_json(path):
+    strict_path(path)
+    require(path.is_file() and path.stat().st_size <= MAX_JSON, "PILOT_RECORD_INVALID")
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def worker_entry(argv):
+    # Only local code can call this; the durable claim and registry must agree.
+    if len(argv) != 3:
+        return 2
+    agent_id, run_id, mode = argv
+    stage = "preflight"
+    folder = None
+    try:
+        require(mode in {"check", "run"}, "PILOT_MODE_INVALID")
+        agent = registered(agent_id)
+        store = SessionStore(agent)
+        thread_id = store.claimed_thread(run_id)
+        folder = run_directory(agent, run_id)
+        request = read_json(folder / "request.json")
+        require(isinstance(request, dict) and set(request) == {
+            "identity", "mode", "allow_inference", "message"},
+            "PILOT_REQUEST_INVALID")
+        require(request["identity"] == identity(agent) and request["mode"] == mode,
+                "PILOT_REQUEST_MISMATCH")
+        require(request["allow_inference"] is (mode == "run"), "INFERENCE_OPT_IN_REQUIRED")
+        message = request["message"]
+        if mode == "run":
+            require(isinstance(message, str) and 0 < len(message) <= MAX_PROMPT
+                    and bool(message.strip()), "PROMPT_INVALID")
+        else:
+            require(message is None, "PILOT_REQUEST_INVALID")
+        (folder / "request.json").unlink()
+        config = prepare_adapter(agent, thread_id)
+        if mode == "run":
+            stage = "writer"
+            with open_writer(agent, config, thread_id) as (thread, restrictions):
+                store.remember_thread(run_id, thread.id)
+                response = execute_turn(thread, restrictions, message)
+            with (folder / "response.txt").open("x", encoding="utf-8") as f:
+                f.write(response)
+        write_json(folder / "result.json", {"status": "PASS", "stage": stage,
+                                            "code": "PILOT_FINISHED"})
+        return 0
+    except Exception as exc:
+        if folder is not None:
+            try:
+                write_json(folder / "result.json", {"status": "FAIL", "stage": stage,
+                                                    "code": safe_code(exc)})
+            except Exception:
+                pass
+        return 1
+
+
+def perform(agent, mode, message=None, *, allow_inference=False, launch=run_worker):
+    require(mode in {"check", "run"}, "PILOT_MODE_INVALID")
+    require(mode != "run" or allow_inference is True, "INFERENCE_OPT_IN_REQUIRED")
+    require(mode != "check" or (message is None and not allow_inference),
+            "PILOT_REQUEST_INVALID")
+    if mode == "run":
+        require(isinstance(message, str) and bool(message.strip())
+                and len(message) <= MAX_PROMPT, "PROMPT_INVALID")
+    require(agent.permits("task"), "OPERATION_NOT_ALLOWED")
+    store = SessionStore(agent)
+    run_id = str(uuid.uuid4())
+    folder = run_directory(agent, run_id, create=True)
+    store.claim(run_id)
+    blocked = True
+    try:
+        write_json(folder / "request.json", {"identity": identity(agent),
+                                             "mode": mode, "allow_inference": allow_inference,
+                                             "message": message})
+        exit_code = launch(agent, run_id, mode)
+        result = read_json(folder / "result.json")
+        require(isinstance(result, dict) and set(result) == {"status", "stage", "code"}
+                and result["status"] in {"PASS", "FAIL"}
+                and result["stage"] in {"preflight", "writer"}
+                and isinstance(result["code"], str) and len(result["code"]) <= 128,
+                "PILOT_RESULT_INVALID")
+        if result["status"] == "PASS":
+            require(exit_code == 0 and result["stage"] == ("writer" if mode == "run" else "preflight"),
+                    "PILOT_RESULT_MISMATCH")
+            if mode == "run":
+                response = strict_path(folder / "response.txt")
+                require(response.is_file() and 0 < response.stat().st_size <= 512000,
+                        "PILOT_RESPONSE_MISSING")
+            blocked = False
+        else:
+            require(exit_code != 0, "PILOT_RESULT_MISMATCH")
+            # Only a reported preflight failure from a fully reaped worker is
+            # retryable. An unknown outcome or writer error blocks the session.
+            blocked = result["stage"] != "preflight"
+        return {**result, "run_id": run_id, "session_blocked": blocked}
+    finally:
+        # Do not leave the request containing the prompt on disk after a
+        # normal parent return. A hard crash can still leave local state.
+        request = folder / "request.json"
+        if request.exists():
+            request.unlink()
+        store.finish(run_id, blocked=blocked)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("status", "check", "run"))
+    parser.add_argument("agent")
+    parser.add_argument("--allow-inference", action="store_true")
+    parser.add_argument("--message")
+    parser.add_argument("--canary", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")),
+                "PILOT_LIVE_CI_FORBIDDEN")
+        require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
+        require(not (args.canary and args.message is not None), "PILOT_REQUEST_INVALID")
+        require(args.mode == "run" or not (args.canary or args.message is not None
+                or args.allow_inference), "PILOT_REQUEST_INVALID")
+        agent = registered(args.agent)
+        if args.mode == "status":
+            result = {"status": "PASS", **SessionStore(agent).status()}
+        else:
+            result = perform(agent, args.mode, CANARY if args.canary else args.message,
+                             allow_inference=args.allow_inference)
+        print(json.dumps(result, ensure_ascii=True))
+        return int(result["status"] != "PASS")
+    except Exception as exc:
+        print(json.dumps({"status": "FAIL", "code": safe_code(exc)}))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
