@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes as C
 from ctypes import wintypes as W
 import subprocess
+from pathlib import Path
 from contextlib import contextmanager
 
 from sdk_poc_policy import require
@@ -83,6 +84,7 @@ def native():
         ("CreateAppContainerProfile", [W.LPCWSTR, W.LPCWSTR, W.LPCWSTR,
                                        C.c_void_p, W.DWORD, C.POINTER(C.c_void_p)], C.c_long),
         ("DeleteAppContainerProfile", [W.LPCWSTR], C.c_long),
+        ("GetAppContainerFolderPath", [W.LPCWSTR, C.POINTER(C.c_void_p)], C.c_long),
     ])
     return k, a, u
 
@@ -107,6 +109,25 @@ def fresh_profile(k, a, u, name):
             k.LocalFree(text)
         a.FreeSid(sid)
         require(u.DeleteAppContainerProfile(name) == 0, "APP_PROFILE_CLEANUP_FAILED")
+
+
+def profile_environment(u, sid_text, base):
+    """Resolve the new container's own local-data folder through Windows."""
+    path = C.c_void_p()
+    require(u.GetAppContainerFolderPath(sid_text, C.byref(path)) == 0 and path.value,
+            "APP_PROFILE_FOLDER_FAILED")
+    ole = bind(C.WinDLL("ole32", use_last_error=True),
+               [("CoTaskMemFree", [C.c_void_p], None)])
+    try:
+        folder = Path(C.wstring_at(path))
+        require(folder.is_absolute(), "APP_PROFILE_FOLDER_INVALID")
+        env = dict(base)
+        env.update(LOCALAPPDATA=str(folder), APPDATA=str(folder),
+                   USERPROFILE=str(folder), TEMP=str(folder / "Temp"),
+                   TMP=str(folder / "Temp"))
+        return env
+    finally:
+        ole.CoTaskMemFree(path)
 
 
 def token_info(a, token, cls):
