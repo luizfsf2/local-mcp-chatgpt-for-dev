@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sdk_poc as suite
 import sdk_poc_isolation as inheritance
+import sdk_poc_windows_job as job
 from sdk_poc_policy import (
     FLAGS, POLICIES, GateError, child_env, cli_flags, disabled,
     exception_code, message_turn, strict_path, terminal_status,
@@ -239,6 +240,32 @@ class InheritanceTests(unittest.TestCase):
             "spawn": "ALLOWED", "operations": ops})}
         self.assertEqual(inheritance.parse_response(response, child=True),
                          ("ALLOWED", {}))
+
+
+class JobTests(unittest.TestCase):
+    def test_worker_compiles(self):
+        compile(job.WORKER, "<synthetic-job-worker>", "exec")
+
+    def test_job_requires_kill_on_close_and_no_breakaway(self):
+        self.assertTrue(job.limit_flags_valid(job.KILL_ON_CLOSE))
+        for flags in (0, 0x0800, 0x1000,
+                      job.KILL_ON_CLOSE | 0x0800,
+                      job.KILL_ON_CLOSE | 0x1000):
+            self.assertFalse(job.limit_flags_valid(flags))
+
+    def test_job_is_not_a_live_model_case(self):
+        self.assertEqual(suite.build_plan(args(case=["process_job"])),
+                         ["transport", "config", "process_job"])
+
+    def test_job_and_existing_recovery_without_new_turn(self):
+        self.assertEqual(suite.build_plan(args(
+            case=["crash_recovery", "process_job"], recover_thread="explicit")),
+            ["transport", "config", "process_job", "crash_recovery"])
+
+    def test_existing_recovery_cannot_select_new_active_crash(self):
+        with self.assertRaises(GateError):
+            suite.build_plan(args(case=["crash_recovery", "active_crash"],
+                                  recover_thread="explicit", allow_inference=True))
 
 
 class PlanTests(unittest.TestCase):
