@@ -49,7 +49,7 @@ Nenhum timeout nem turno de inferência. O stderr nativo/SDK manual incluiu STDE
 - config/read manual confirmou forced_login_method=chatgpt, approval_policy=never, sandbox_mode=read-only, web_search=disabled e zero servidores MCP configurados.
 - apps_disabled=null: não confirmado pela resposta.
 - CLI features list mostrou apps, plugins, remote_plugin, multi_agent (deprecated), hooks, browser_use, browser_use_external, browser_use_full_cdp_access, computer_use, image_generation, goals, skill_mcp_dependency_install, daemon_auto_start e daemon_updates habilitados; memories, multi_agent_v2 e network_proxy desabilitados. Flags habilitadas não provam disponibilidade efetiva de ferramentas.
-- Operador recebeu instruções de desativação no perfil de teste, mas não forneceu ainda o resultado da alteração. Não presumir execução. Verificar estado efetivo e demais integrações antes de aprovar P03.
+- Operador desativou as 16 flags do baseline revisado; CLI confirmou todas como false. daemon_updates permaneceu true apesar da gravação no TOML; por decisão explícita do operador, atualizações ficam fora dos requisitos de segurança da PoC e da produção. Não alterar políticas administrativas ou preferências de atualização. Revalidar as políticas e as 16 flags pelo SDK antes de P04.
 - Rede, confinamento de leitura/escrita e subprocessos continuam sem comprovação efetiva. P08 obrigatório antes de produção.
 - O baseline candidato, provisionamento automatizado e validações de produção estão formalizados no gate de promoção em docs/phase-01-runtime-poc.md. Ainda não implementados.
 
