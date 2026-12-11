@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import importlib.metadata as metadata
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,8 +12,9 @@ import tomllib
 import uuid
 
 from .dedicated_registry import canonical_directory, require, RegistryError
+from .dedicated_profiles import selected_profile
 from .dedicated_policy import (
-    VERSION, child_env, cli_flags, verify_cli_flags, verify_config, verify_account,
+    VERSION, FLAGS, POLICIES, child_env, cli_flags, verify_cli_flags, verify_config, verify_account,
     strict_path,
 )
 
@@ -80,25 +82,58 @@ def resolve_binaries():
     return git, codex
 
 
+# Process-scoped overrides; never write the selected profile's config.toml.
+# The exact same overrides are used for CLI feature inspection and SDK startup.
+def pilot_overrides():
+    return tuple(f"{key}={json.dumps(value)}" for key, value in POLICIES.items()) + (
+        "model_provider=\"openai\"",
+        *(f"features.{name}=false" for name in FLAGS),
+    )
+
+
+def override_arguments():
+    return [part for value in pilot_overrides() for part in ("--config", value)]
+
+
+def check_profile_config(data):
+    require(isinstance(data, dict), "PILOT_CONFIG_INVALID")
+    # Do not assume table overrides erase inherited servers or custom
+    # endpoints. Reject them before starting the app-server.
+    require(isinstance(data.get("mcp_servers", {}), dict)
+            and not data.get("mcp_servers"), "PILOT_PROFILE_MCP_INCOMPATIBLE")
+    require(data.get("model_provider", "openai") == "openai" and
+            not any(key in data for key in (
+                "model_providers", "openai_base_url", "chatgpt_base_url",
+                "profiles", "profile", "hooks", "permissions",
+                "default_permissions", "experimental_instructions_file",
+                "experimental_compact_prompt_file", "model_instructions_file",
+            )), "PILOT_PROFILE_CUSTOM_CONFIG_INCOMPATIBLE")
+    # Plugins may be configured in the selected profile, but do not launch
+    # a pilot with enabled/unknown entries before effective validation.
+    plugins = data.get("plugins", {})
+    require(isinstance(plugins, dict) and all(isinstance(entry, dict)
+            and entry.get("enabled") is False for entry in plugins.values()),
+            "PILOT_PROFILE_PLUGINS_INCOMPATIBLE")
+
+
 def local_preflight(agent):
     require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
-    require(bool(os.environ.get("LOCALAPPDATA")), "PILOT_PROFILE_ROOT_UNKNOWN")
-    expected = (Path(os.environ["LOCALAPPDATA"]) / "HerdrAgentBridge" /
-                "pilot-profiles" / agent.agent_id)
-    require(canonical_directory(str(expected)) == agent.profile,
-            "PILOT_DEDICATED_PROFILE_REQUIRED")
+    selected_profile(agent.profile)
     # Never inherit API credentials, other CODEX_HOME, git injection variables.
     env = child_env(os.environ, agent.profile)
     git, codex = resolve_binaries()
     git_identity(agent, git, env)
-    config_path = strict_path(agent.profile / "config.toml")
-    require(config_path.is_file() and config_path.stat().st_size <= 65536,
-            "PILOT_CONFIG_INVALID")
-    with config_path.open("rb") as handle:
-        verify_config(tomllib.load(handle), effective=False, defer_unset=True)
+    config_path = agent.profile / "config.toml"
+    if config_path.exists() or config_path.is_symlink():
+        config_path = strict_path(config_path)
+        require(config_path.is_file() and config_path.stat().st_size <= 65536,
+                "PILOT_CONFIG_INVALID")
+        with config_path.open("rb") as handle:
+            check_profile_config(tomllib.load(handle))
     require(fixed_command(codex, ["--version"], agent.worktree, env)
             == "codex-cli " + VERSION, "CLI_VERSION_MISMATCH")
-    flags = cli_flags(fixed_command(codex, ["features", "list"], agent.worktree, env))
+    flags = cli_flags(fixed_command(codex, [*override_arguments(), "features", "list"],
+                                   agent.worktree, env))
     verify_cli_flags(flags)
     return codex, env, flags
 
@@ -114,7 +149,8 @@ def prepare_adapter(agent, thread_id=None):
     from openai_codex.generated.v2_all import ConfigReadResponse
 
     codex, env, flags = local_preflight(agent)
-    config = CodexConfig(codex_bin=str(codex), cwd=str(agent.worktree), env=env)
+    config = CodexConfig(codex_bin=str(codex), cwd=str(agent.worktree), env=env,
+                         config_overrides=pilot_overrides())
     rpc = CodexClient(config)
     try:
         rpc.start()
@@ -123,7 +159,9 @@ def prepare_adapter(agent, thread_id=None):
         response = rpc.request("config/read",
                                {"includeLayers": False, "cwd": str(agent.worktree)},
                                response_model=ConfigReadResponse)
-        verify_config(dump(response)["config"], effective=True, cli=flags)
+        effective = dump(response)["config"]
+        verify_config(effective, effective=True, cli=flags)
+        require(effective.get("model_provider") == "openai", "PILOT_MODEL_PROVIDER_UNKNOWN")
         if thread_id is not None:
             data = dump(rpc.thread_read(native_id(thread_id), include_turns=True))["thread"]
             require(data.get("id") == thread_id, "THREAD_ID_MISMATCH")
