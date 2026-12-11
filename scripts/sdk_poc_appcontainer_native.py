@@ -176,9 +176,11 @@ def run_suspended(k, a, sid, executable, arguments, cwd, env):
         startup.lpAttributeList = C.cast(attributes, C.c_void_p)
         cmd = C.create_unicode_buffer(subprocess.list2cmdline([str(executable), *arguments]))
         block = environment_block(env)
-        ok(k.CreateProcessW(str(executable), cmd, None, None, False, CREATE_FLAGS,
-                            block, str(cwd), C.byref(startup), C.byref(info)),
-           "APP_PROCESS_CREATE_FAILED")
+        created = k.CreateProcessW(str(executable), cmd, None, None, False, CREATE_FLAGS,
+                                   block, str(cwd), C.byref(startup), C.byref(info))
+        if not created:
+            error = C.get_last_error()
+            require(False, f"APP_PROCESS_CREATE_FAILED:WIN32_{error}")
         ok(k.AssignProcessToJobObject(job, info.hProcess), "APP_JOB_ASSIGN_FAILED")
         assigned = True
         member = W.BOOL()
