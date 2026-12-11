@@ -1,0 +1,23 @@
+name: Dedicated pilot registry
+on:
+  push:
+    branches: ['refactor/v0.5-phase-02']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  registry:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_dedicated_registry.py -v
+      - run: python -m unittest discover -s tests -p test_sdk_poc_suite.py -v
