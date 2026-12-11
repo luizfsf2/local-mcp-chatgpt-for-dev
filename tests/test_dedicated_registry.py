@@ -87,11 +87,21 @@ class RegistryTests(unittest.TestCase):
         self.reject("REGISTRY_OPERATIONS_INVALID",
                     lambda d: d["agents"][0].update(operations=["shell"]))
 
-    def test_main_checkout_not_linked(self):
+    def test_ordinary_checkout_allowed(self):
         marker = Path(self.record["worktree"]) / ".git"
         marker.unlink()
         marker.mkdir()
-        self.reject("REGISTRY_LINKED_WORKTREE_REQUIRED", lambda d: None)
+        self.assertEqual(parse_registry(self.data).resolve("pilot", "task").agent_id, "pilot")
+
+    def test_git_marker_missing_or_redirected(self):
+        marker = Path(self.record["worktree"]) / ".git"
+        marker.unlink()
+        self.reject("REGISTRY_GIT_CHECKOUT_REQUIRED", lambda d: None)
+        try:
+            marker.symlink_to(Path(self.record["profile"]), target_is_directory=True)
+        except OSError:
+            return
+        self.reject("REGISTRY_GIT_CHECKOUT_REQUIRED", lambda d: None)
 
     def test_path_revalidated_after_load(self):
         registry = parse_registry(self.data)
