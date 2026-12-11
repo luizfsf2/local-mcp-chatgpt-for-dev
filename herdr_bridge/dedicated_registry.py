@@ -121,7 +121,8 @@ def parse_registry(data):
     require(isinstance(data["agents"], list) and len(data["agents"]) <= 32,
             "REGISTRY_AGENTS_INVALID")
     agents = {}
-    roots = []
+    exclusive_roots = []
+    profiles = set()
     branches = set()
     for item in data["agents"]:
         exact_fields(item, {"id", "runtime", "sdk_version", "enabled", "worktree",
@@ -136,20 +137,25 @@ def parse_registry(data):
                 "REGISTRY_BRANCH_INVALID_OR_SHARED")
         paths = tuple(canonical_directory(item[key])
                       for key in ("worktree", "profile", "artifacts"))
-        for path in paths:
-            require(not any(overlaps(path, previous) for previous in roots),
-                    "REGISTRY_PATH_OVERLAP")
-            require(path != Path(path.anchor), "REGISTRY_PATH_INVALID")
-            roots.append(path)
         worktree, profile, artifacts = paths
+        for path in (worktree, artifacts):
+            require(path != Path(path.anchor) and
+                    not any(overlaps(path, previous)
+                            for previous in [*exclusive_roots, *profiles, profile]),
+                    "REGISTRY_PATH_OVERLAP")
+            exclusive_roots.append(path)
+        # Exact profile reuse is permitted; nesting or overlap with an
+        # exclusive root is not. Same directory is one selected account slot.
+        require(profile != Path(profile.anchor) and
+                not any(overlaps(profile, previous) for previous in exclusive_roots) and
+                not any(profile != previous and overlaps(profile, previous)
+                        for previous in profiles), "REGISTRY_PATH_OVERLAP")
+        profiles.add(profile)
         # Pilot requires an existing linked worktree, never the main checkout.
         marker = worktree / ".git"
         require(marker.is_file() and not marker.is_symlink() and
                 not (getattr(marker.lstat(), "st_file_attributes", 0) & 0x400),
                 "REGISTRY_LINKED_WORKTREE_REQUIRED")
-        # A dedicated profile must not be the ordinary personal profile.
-        personal = Path.home() / ".codex"
-        require(not overlaps(profile, personal.resolve()), "REGISTRY_PERSONAL_PROFILE")
         operations = item["operations"]
         require(isinstance(operations, list) and
                 all(isinstance(x, str) and x in OPERATIONS for x in operations) and
