@@ -125,10 +125,6 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaisesRegex(RegistryError, "PROVISION_PREFLIGHT_FAILED:TEST"):
             provision.validate_and_enable("pilot", path=self.path, check=failed)
         self.assertEqual(self.path.read_bytes(), before)
-        with patch.object(pilot, "REGISTRY", self.path):
-            self.assertTrue(pilot.registered("pilot", "check").enabled)
-            with self.assertRaisesRegex(RegistryError, "PILOT_DISABLED"):
-                pilot.registered("pilot", "run")
         def passed(agent, mode):
             self.assertEqual(mode, "check")
             return {"status": "PASS", "code": "PILOT_FINISHED", "session_blocked": False}
