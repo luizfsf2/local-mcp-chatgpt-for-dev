@@ -38,6 +38,26 @@ class PilotTests(unittest.TestCase):
         store.finish(first, blocked=False)
         self.assertEqual(SessionStore(self.agent).claim(second), self.thread_id)
 
+    def test_shared_profile_does_not_share_thread_state(self):
+        root = self.agent.artifacts.parent
+        second_worktree = root / "second-worktree"
+        second_artifacts = root / "second-artifacts"
+        second_worktree.mkdir()
+        second_artifacts.mkdir()
+        other = replace(self.agent, agent_id="second", worktree=second_worktree,
+                        branch="pilot/second", artifacts=second_artifacts)
+        first_store, second_store = SessionStore(self.agent), SessionStore(other)
+        first_run, second_run = str(uuid.uuid4()), str(uuid.uuid4())
+        other_thread = str(uuid.uuid4())
+        self.assertIsNone(first_store.claim(first_run))
+        self.assertIsNone(second_store.claim(second_run))
+        first_store.remember_thread(first_run, self.thread_id)
+        second_store.remember_thread(second_run, other_thread)
+        first_store.finish(first_run, blocked=False)
+        second_store.finish(second_run, blocked=False)
+        self.assertEqual(first_store.claim(str(uuid.uuid4())), self.thread_id)
+        self.assertEqual(second_store.claim(str(uuid.uuid4())), other_thread)
+
     def test_registry_identity_changes_block_resume(self):
         SessionStore(self.agent).status()
         changed = replace(self.agent, branch="pilot/other")
