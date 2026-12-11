@@ -54,3 +54,14 @@ Nenhum timeout nem turno de inferência. O stderr nativo/SDK manual incluiu STDE
 - O baseline candidato, provisionamento automatizado e validações de produção estão formalizados no gate de promoção em docs/phase-01-runtime-poc.md. Ainda não implementados.
 
 P04-P10 não iniciados. P04 depende da conclusão de P03, ambiente sintético isolado e aprovação explícita de consumo. Nenhuma inferência adicional autorizada por este registro.
+
+## Evidências complementares — 2026-12-10
+
+### P03 — PASS no escopo da PoC
+Revalidação manual via SDK: forced_login_method, approval_policy, sandbox_mode e web_search correspondem às quatro políticas; zero MCP configurado. Das 16 flags, 14 retornaram false diretamente, multi_agent_v2 retornou {"enabled": false} e network_proxy retornou null (CLI confirmou false para todas as 16). Aceite combinado para a PoC; não tratar campo ausente como false em produção. daemon_updates excluído por decisão do operador. Não comprova confinamento de leitura/rede/subprocessos, nem ausência de todas as integrações por si só; P08 permanece obrigatório.
+
+### P04 — PASS
+Operador executou manualmente um único turno fixo via SDK autenticado por ChatGPT, thread persistente, ApprovalMode.deny_all e Sandbox.read_only explicitados. O primeiro relatório falhou após thread.run retornar porque ThreadItem não expõe .type; erro do código de relatório, não do turno. Não foi repetida a inferência. Novo cliente consultou thread_read(include_turns=True) e confirmou thread_read_ok=true, turn_count=1, status=completed, response_ok=true (HERDR_SDK_OK), error_present=false, item_types=[userMessage, agentMessage]. Nenhum item de ferramenta no histórico retornado. Identificador da thread mantido localmente, não publicado. Duração não recuperada; consumo/cobrança ainda não verificados em P09.
+
+### P05 — PARCIAL
+Leitura do histórico persistido em novo cliente comprovada. Falta thread_resume com ID exato, políticas explícitas e confirmação de continuidade ativa. Usar mesma thread e perfil, sem heurística. P06–P10 pendentes.
