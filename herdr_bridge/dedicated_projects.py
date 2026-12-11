@@ -9,15 +9,16 @@ from dataclasses import replace
 from pathlib import Path
 import json
 import os
+import shutil
 
-from .core import Bridge, _path_is_allowed, _state
+from .core import Bridge, _state, _is_local_address
 from .dedicated_registry import (
     parse_registry, canonical_directory, require, overlaps, unique_object,
-    SDK_VERSION, MAX_REGISTRY_BYTES, valid_branch,
+    SDK_VERSION, valid_branch, DedicatedAgent, AGENT_ID,
 )
 from .dedicated_profiles import discover_profiles, selected_profile
 from .profiles import profile_command
-from .dedicated_adapter import REPOSITORY, git_identity
+from .dedicated_adapter import REPOSITORY, git_identity, fixed_command
 from .dedicated_policy import child_env, strict_path
 
 CONFIG_ENV = "HERDR_BRIDGE_CONFIG"
@@ -102,6 +103,8 @@ def assert_no_legacy_terminal(agent, path=None):
     """
     bridge = Bridge(config_path() if path is None else path)
     for row in bridge._ls():
+        if not _is_local_address(row.get("address")):
+            continue
         if _state(row) == "finished":
             continue
         cwd = row.get("cwd")
@@ -111,3 +114,65 @@ def assert_no_legacy_terminal(agent, path=None):
         except (OSError, ValueError, RuntimeError):
             require(False, "PILOT_HERDR_CWD_UNKNOWN")
         require(not overlaps(root, agent.worktree), "PILOT_HERDR_WORKTREE_BUSY")
+
+
+def ensure_directory(path):
+    if not path.exists():
+        require(not path.is_symlink(), "REGISTRY_PATH_REDIRECTED")
+        ensure_directory(path.parent)
+        path.mkdir()
+    return canonical_directory(str(path))
+
+
+def adopt_project(data, name, profile, *, repository=REPOSITORY):
+    """Return a new config value; create only the backend artifact directory.
+
+    No Git writes. No automatic migration of a previously created parallel
+    registry. The caller validates and saves through the existing TUI.
+    """
+    import copy
+    require(name in data["projects"] and AGENT_ID.fullmatch(name), "AGENT_UNKNOWN")
+    spec = data["projects"][name]
+    require("sdk" not in spec, "PILOT_PROJECT_ALREADY_CONFIGURED")
+    require("codex" in spec.get("agents", ["claude", "codex"]),
+            "PILOT_CODEX_NOT_AUTHORIZED")
+    root = project_root(spec)
+    profile = selected_profile(profile)
+    target = artifacts_root(name)
+    require(not overlaps(target, root) and not overlaps(target, profile),
+            "REGISTRY_PATH_OVERLAP")
+    git_path = shutil.which("git.exe" if os.name == "nt" else "git")
+    require(bool(git_path), "GIT_BINARY_NOT_FOUND")
+    git = strict_path(git_path)
+    env = child_env(os.environ, profile)
+    branch = fixed_command(git, ["--no-optional-locks", "symbolic-ref", "--short", "HEAD"],
+                           root, env)
+    require(valid_branch(branch), "REGISTRY_BRANCH_INVALID_OR_SHARED")
+    marker = root / ".git"
+    require(marker.is_file() and not marker.is_symlink() and
+            not (getattr(marker.lstat(), "st_file_attributes", 0) & 0x400),
+            "REGISTRY_LINKED_WORKTREE_REQUIRED")
+    agent = DedicatedAgent(name, root, branch, profile, target, frozenset({"task"}), False)
+    git_identity(agent, git, env, repository)
+    existing = registry_view(data)
+    for other in existing.agents.values():
+        require(branch != other.branch and not overlaps(root, other.worktree)
+                and not overlaps(root, other.artifacts)
+                and not overlaps(root, other.profile)
+                and not overlaps(target, other.worktree)
+                and not overlaps(target, other.artifacts)
+                and not overlaps(target, other.profile)
+                and not overlaps(profile, other.worktree)
+                and not overlaps(profile, other.artifacts)
+                and (profile == other.profile or not overlaps(profile, other.profile)),
+                "REGISTRY_PATH_OVERLAP")
+    # Preserve prior data. Existing artifacts require explicit reconciliation
+    # instead of adopting an unverified session or overwriting it.
+    require(not target.exists() and not target.is_symlink(), "PILOT_ARTIFACTS_ALREADY_EXIST")
+    ensure_directory(target)
+    result = copy.deepcopy(data)
+    result["projects"][name]["sdk"] = {
+        "enabled": False, "branch": branch, "profile": str(profile),
+    }
+    registry_view(result)
+    return result
