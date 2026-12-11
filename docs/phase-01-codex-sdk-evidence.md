@@ -65,3 +65,6 @@ Operador executou manualmente um único turno fixo via SDK autenticado por ChatG
 
 ### P05 — PARCIAL
 Leitura do histórico persistido em novo cliente comprovada. Falta thread_resume com ID exato, políticas explícitas e confirmação de continuidade ativa. Usar mesma thread e perfil, sem heurística. P06–P10 pendentes.
+
+### P05 — PASS (retomada ativa)
+Operador encerrou o cliente anterior e executou novo processo Python com o mesmo perfil dedicado, cwd e ID exato. thread_resume com ApprovalMode.deny_all e Sandbox.read_only retornou o mesmo ID. Segundo turno solicitou repetição da resposta anterior, sem incluir a resposta esperada; resultado: THREAD_RESUME_OK, same_thread=true, status=completed, context_preserved=true, error_present=false. Dois turnos realizados na PoC até este ponto. Não houve inspeção dos itens do segundo turno; não afirmar ausência comprovada de ferramentas para ele. ID permanece local, não publicado. P06 deve verificar abertura humana da mesma thread no perfil dedicado e retomada posterior pelo SDK, sem concorrência. P07–P10 pendentes.
