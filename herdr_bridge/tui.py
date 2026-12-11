@@ -535,88 +535,93 @@ def show_lifecycle_diagnostics(path):
     notice(json.dumps(data, ensure_ascii=False, indent=2), title="Diagnóstico do ciclo de vida")
 
 
-def dedicated_panel(cfg):
-    """Administrative pilot menu; no changes to the legacy configuration."""
+def dedicated_panel(path):
+    """Use the existing project configuration; do not create Git resources."""
     from .dedicated_profiles import discover_profiles as discover_account_profiles
-    from .dedicated_provision import make_plan, provision, registry_data, validate_and_enable
+    from .dedicated_projects import (
+        read_config, registry_view, preferred_profile, adopt_project,
+        assert_no_legacy_terminal, registered_project,
+    )
     from .dedicated_pilot import perform, CANARY, safe_code
-    from .dedicated_registry import parse_registry
     from .dedicated_session import SessionStore
+
+    def save_if_unchanged(previous, updated):
+        if read_config(path) != previous:
+            raise BridgeError("Cadastro mudou. Reabra o painel; nenhuma configuração substituída.")
+        registry_view(updated)
+        save_config(path, updated)
 
     while True:
         try:
-            data = registry_data()
-            registry = parse_registry(data)
-            options = [("create", "Criar agente dedicado Codex")]
+            data = read_config(path)
+            registry = registry_view(data)
+            candidates = [(key, f"{key} | {spec['path']}")
+                          for key, spec in data["projects"].items()
+                          if key not in registry.agents
+                          and "codex" in spec.get("agents", ["claude", "codex"])]
+            options = [("adopt", "Configurar SDK em projeto existente")] if candidates else []
             options.extend(("agent:" + key,
                             f"{key} | {agent.branch} | "
-                            f"{'habilitado' if agent.enabled else 'aguardando validação'}")
+                            f"{'SDK habilitado' if agent.enabled else 'aguardando validação'}")
                            for key, agent in registry.agents.items())
             options.append(("back", "Voltar"))
-            selected = choose("Agentes dedicados — piloto", options,
-                              "Somente o próprio repositório, sem dados sensíveis. "
-                              "Claude continua no gateway legado.")
+            selected = choose("Agentes dedicados — piloto Codex", options,
+                              "Reutiliza cadastro e worktree existentes. "
+                              "Somente o próprio repositório, sem dados sensíveis.")
             if not selected or selected == "back":
                 return
-            if selected == "create":
-                project = pick_project(cfg)
+            if selected == "adopt":
+                project = choose("Projetos autorizados", candidates)
                 if not project:
                     continue
-                spec = cfg["projects"][project]
-                if "codex" not in spec.get("agents", ["claude", "codex"]):
-                    notice("Codex não está autorizado neste projeto.")
-                    continue
-                sources = worktrees(Path(os.path.expandvars(os.path.expanduser(spec["path"]))))
-                # Only the exact authorized source, not all sibling worktrees.
-                source = Path(os.path.expandvars(os.path.expanduser(spec["path"]))).resolve()
-                branches = [r["branch"] for r in sources if Path(r["path"]).resolve() == source
-                            and r["branch"] != "detached"]
-                if len(branches) != 1:
-                    notice("Branch de origem não confirmada.")
-                    continue
-                candidates = discover_account_profiles()
+                spec = data["projects"][project]
+                preferred = preferred_profile(spec, data.get("agent_commands", {}))
+                profiles = [p for p in discover_account_profiles() if p.runtime == "codex"]
+                profiles.sort(key=lambda p: p.path != preferred)
                 profile = choose("Conta Codex", [
-                    (p.path, f"{p.name} | {p.path}") for p in candidates if p.runtime == "codex"
-                ], "Selecione o perfil existente; autenticação ainda não verificada.")
+                    (p.path, f"{p.name} | {p.path}" + (" (já cadastrado)" if p.path == preferred else ""))
+                    for p in profiles
+                ], "Confirme o perfil de conta. Nenhuma credencial será copiada.")
                 if profile is None:
                     continue
-                identifier = ask("Agente dedicado", "ID (a-z, 0-9, hífen):", "herdr-pilot")
-                if not identifier:
+                if not confirm(f"Configurar SDK desabilitado em {project}?\n"
+                               f"Worktree existente: {spec['path']}\nPerfil: {profile}\n"
+                               "Nenhuma branch ou worktree será criada. Somente artefatos e cadastro."):
                     continue
-                plan = make_plan(source, branches[0], identifier, profile)
-                if not confirm(f"Criar agente desabilitado?\n"
-                               f"Origem: {plan.base_branch} @ {plan.commit[:12]}\n"
-                               f"Branch: {plan.branch}\nWorktree: {plan.worktree}\n"
-                               f"Perfil existente: {plan.profile}\nArtefatos: {plan.artifacts}\n"
-                               "Somente tarefas read-only. Nenhum login, turno ou Git remoto."):
-                    continue
-                agent = provision(plan)
-                notice(f"Agente {agent.agent_id} cadastrado. "
-                       "Selecione-o no painel para validar e habilitar.")
+                updated = adopt_project(data, project, profile)
+                save_if_unchanged(data, updated)
+                notice("SDK cadastrado no projeto. Valide e habilite quando não houver outro agente ativo.")
                 continue
-            agent = registry.agents[selected.removeprefix("agent:")]
+            key = selected.removeprefix("agent:")
+            agent = registry.agents[key]
             if not agent.enabled:
-                if confirm("Validar a conta e as políticas sem inferência e, "
-                           "se aprovado, habilitar este agente para o piloto local?\n"
-                           "P08 não aprovado; use apenas dados descartáveis."):
-                    result = validate_and_enable(agent.agent_id)
-                    notice(f"Agente habilitado. Preflight: {result['status']}.")
-                continue
-            if not registry.pilot_enabled:
-                notice("Piloto global desabilitado.")
+                if confirm("Validar conta e políticas sem inferência e habilitar SDK se aprovado?\n"
+                           "Feche sessões Herdr deste worktree antes. "
+                           "Não use o gateway antigo simultaneamente neste projeto."):
+                    assert_no_legacy_terminal(agent, path)
+                    result = perform(registered_project(key, "check", path=path), "check")
+                    if result["status"] != "PASS" or result["session_blocked"]:
+                        notice(json.dumps(result, ensure_ascii=False))
+                        continue
+                    import copy
+                    updated = copy.deepcopy(data)
+                    updated["projects"][key]["sdk"]["enabled"] = True
+                    save_if_unchanged(data, updated)
+                    notice("SDK habilitado neste projeto; o preflight não consumiu inferência.")
                 continue
             state = SessionStore(agent).status()
-            action = choose(agent.agent_id, [
+            action = choose(key, [
                 ("check", "Validar ambiente sem inferência"),
                 ("run", "Executar canário do piloto"),
                 ("back", "Voltar"),
             ], f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}")
             if action == "check":
-                result = perform(agent, "check")
+                result = perform(registered_project(key, "check", path=path), "check")
                 notice(json.dumps(result, ensure_ascii=False))
             elif action == "run" and confirm("Executar um turno real na conta selecionada?\n"
                                              "Confirme consumo e autorização de uso."):
-                result = perform(agent, "run", CANARY, allow_inference=True)
+                result = perform(registered_project(key, "run", path=path), "run", CANARY,
+                                 allow_inference=True)
                 notice(json.dumps(result, ensure_ascii=False))
         except Exception as exc:
             notice(safe_code(exc), title="Piloto — operação não concluída")
@@ -657,7 +662,7 @@ def main():
             elif action == "add":
                 add_project(CONFIG, cfg)
             elif action == "dedicated":
-                dedicated_panel(cfg)
+                dedicated_panel(CONFIG)
             elif action == "doctor":
                 doctor(CONFIG)
             elif action == "diagnostics":
