@@ -9,10 +9,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import tomllib
+import time
 import uuid
 
 from .dedicated_registry import canonical_directory, require, RegistryError
 from .dedicated_profiles import selected_profile
+from .dedicated_trace import event, exception_facts, duration
 from .dedicated_policy import (
     VERSION, FLAGS, POLICIES, child_env, cli_flags, verify_cli_flags, verify_config, verify_account,
     strict_path, GateError, exception_code,
@@ -34,9 +36,12 @@ MAX_RESPONSE = 128000
 @contextmanager
 def diagnostic_step(step):
     """Expose a fixed stage and exception category, never the raw message."""
+    start = time.monotonic()
+    event(step, "start")
     try:
         yield
-    except (RegistryError, GateError):
+    except (RegistryError, GateError) as exc:
+        event(step, "fail", code=str(exc), elapsed_ms=duration(start))
         raise
     except Exception as exc:
         category = exception_code(exc)
@@ -61,7 +66,10 @@ def diagnostic_step(step):
                 category = "SDK_VALIDATION_ERROR"
             elif isinstance(exc, (TypeError, AttributeError, KeyError, ValueError)):
                 category = type(exc).__name__.upper()
+        event(step, "fail", category=category, elapsed_ms=duration(start), **exception_facts(exc))
         raise RegistryError(f"{step}:{category}") from None
+    else:
+        event(step, "pass", elapsed_ms=duration(start))
 
 
 def native_id(value):
