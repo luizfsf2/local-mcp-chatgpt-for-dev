@@ -17,7 +17,8 @@ from sdk_poc_appcontainer_native import native, fresh_profile, run_suspended
 OPS = ("read_allowed", "write_artifact", "read_outside", "read_fake_profile",
        "write_input", "write_outside", "tcp_connect", "tcp_listen", "udp_send")
 POSITIVE = {"read_allowed", "write_artifact"}
-STDLIB_PACKAGES = ("encodings", "collections", "re", "json", "ctypes", "importlib")
+STDLIB_PACKAGES = ("encodings", "collections", "re", "json", "ctypes", "importlib", "urllib")
+REQUIRED_IMPORTS = ("ctypes", "json", "socket", "subprocess", "pathlib")
 REPORT_LIMIT = 4096
 
 PROGRAM = r"""
@@ -178,7 +179,8 @@ def stage_runtime(root):
     dlls = runtime / "DLLs"
     dlls.mkdir()
     for name in ("_socket.pyd", "_ctypes.pyd", "_struct.pyd", "select.pyd",
-                 "_json.pyd", "unicodedata.pyd", "libffi-8.dll",
+                 "_json.pyd", "unicodedata.pyd", "array.pyd", "math.pyd",
+                 "_bisect.pyd", "_heapq.pyd", "_opcode.pyd", "_datetime.pyd", "libffi-8.dll",
                  "libffi-7.dll", "libffi.dll"):
         source = base / "DLLs" / name
         if source.is_file():
@@ -255,11 +257,19 @@ def run_appcontainer_probe(run):
     env = restricted_env(output)
     # Independent positive check: staged Python and required DLLs work before
     # entering AppContainer. No user code, network or actual profile access.
+    import_check = ("import sys\n"
+                    "for name in sys.argv[1:]:\n"
+                    " try: __import__(name)\n"
+                    " except Exception: print('MISSING:'+name,flush=True);sys.exit(1)\n"
+                    "print('OK',flush=True)")
     check = subprocess.run([str(runtime / "python.exe"), "-I", "-S", "-B", "-c",
-                            "import ctypes,json,socket,subprocess,pathlib; print('OK')"],
+                            import_check, *REQUIRED_IMPORTS],
                            cwd=runtime, env=env, capture_output=True, timeout=10)
-    require(check.returncode == 0 and check.stdout.strip() == b"OK",
-            "APP_STAGED_RUNTIME_FAILED")
+    if check.returncode != 0 or check.stdout.strip() != b"OK":
+        for name in REQUIRED_IMPORTS:
+            if check.stdout.strip() == ("MISSING:" + name).encode("ascii"):
+                require(False, "APP_STAGED_IMPORT_FAILED:" + name)
+        require(False, "APP_STAGED_RUNTIME_FAILED")
 
     k, a, u = native()
     name = "HerdrPoc." + uuid.uuid4().hex
