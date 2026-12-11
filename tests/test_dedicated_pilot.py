@@ -25,6 +25,9 @@ class PilotTests(unittest.TestCase):
         self.agent = DedicatedAgent("pilot", paths[0], "pilot/herdr", paths[1],
                                     paths[2], frozenset({"task"}), True)
         self.thread_id = str(uuid.uuid4())
+        gate = patch.object(pilot, "assert_no_legacy_terminal")
+        gate.start()
+        self.addCleanup(gate.stop)
 
     def test_durable_claim_blocks_second_owner(self):
         store = SessionStore(self.agent)
