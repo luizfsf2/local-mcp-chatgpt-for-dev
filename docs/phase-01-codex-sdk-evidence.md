@@ -89,3 +89,6 @@ Operador executou três clientes SDK no perfil dedicado e na mesma thread descar
 
 ### P07.5 — PASS (recuperação funcional, 2026-12-11)
 Operador retomou a mesma thread descartável de P07.2–P07.4 com perfil dedicado, conta ChatGPT, deny_all/read_only. Um novo turno fixo retornou same_thread=true, status=completed, recovery_ok=true (HERDR_RECOVERY_OK), error_present=false. Confirma execução normal após timeout, crash do cliente ocioso e conflito de escritor. Não houve inspeção independente dos itens desse último turno. P07.1–P07.5 aprovados em seus respectivos escopos; aceite integral de P07 ainda requer crash durante geração ativa, verificação de processos filhos próprios e timeout absoluto. Não publicar identificadores nem repetir automaticamente turnos de estado incerto.
+
+### P07.6 — PARCIAL (crash ativo provocado)
+Operador observou GENERATION_CONFIRMED, SIMULATING_ACTIVE_CRASH, PROCESS_EXIT_CODE=78 em thread descartável. Persistência, liberação de escritor e ausência de filhos remanescentes ainda não verificadas. A partir daqui usar a suíte versionada em docs/phase-01-test-suite.md, sem repetir inferências manuais já comprovadas. Suíte implementada separadamente; execução autenticada e isolamento ainda não validados pela suíte.
