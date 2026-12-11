@@ -306,6 +306,17 @@ class Bridge:
         """Returns only locally authorized Herdr Core sessions."""
         return self._sessions()
 
+    def _sdk_owns_worktree(self, project: str) -> bool:
+        root = self.projects[project]["path"]
+        for name, spec in self.config["projects"].items():
+            sdk = spec.get("sdk")
+            if not isinstance(sdk, dict) or sdk.get("enabled") is not True:
+                continue
+            other = self.projects[name]["path"]
+            if root == other or root in other.parents or other in root.parents:
+                return True
+        return False
+
     def _authorize(self, session: str, for_write: bool = False) -> tuple[dict, dict]:
         if not isinstance(session, str) or not session:
             raise BridgeError("Informe uma sessao listada por list_sessions.")
@@ -318,6 +329,8 @@ class Bridge:
         if not renewed or renewed["project"] != s["project"] or renewed["agent"] != s["agent"]:
             raise BridgeError("A sessao mudou de projeto/autorizacao. Operacao cancelada.")
         if for_write:
+            if self._sdk_owns_worktree(s["project"]):
+                raise BridgeError("Worktree reservado ao piloto SDK; envio CLI bloqueado.")
             if _state(latest) != "live":
                 raise BridgeError("Sessao nao esta ativa; nenhuma tecla enviada.")
             if _status(latest) in ("blocked", "error"):
@@ -339,7 +352,8 @@ class Bridge:
             "reported_agent": _agent(rec),
             "can_send": (_state(rec) == "live" and _agent(rec) == permit["agent"]
                          and not _foreground_is_shell(rec)
-                         and _status(rec) not in ("blocked", "error") and self.allow_send),
+                         and _status(rec) not in ("blocked", "error") and self.allow_send
+                         and not self._sdk_owns_worktree(permit["project"])),
             "status_source": "herdr_osc_or_unknown",
         }
 
@@ -443,6 +457,8 @@ class Bridge:
             raise BridgeError("Projeto nao autorizado.")
         if agent not in self.projects[project]["agents"]:
             raise BridgeError("Agente nao permitido neste projeto.")
+        if self._sdk_owns_worktree(project):
+            raise BridgeError("Worktree reservado ao piloto SDK; inicio CLI bloqueado.")
         root = self.projects[project]["path"]
         if not root.is_dir():
             raise BridgeError(f"Pasta do projeto nao existe: {root}")
