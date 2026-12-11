@@ -19,9 +19,38 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile suite
-        run: python -m compileall -q scripts/sdk_poc.py scripts/sdk_poc_policy.py scripts/sdk_poc_isolation.py scripts/sdk_poc_windows_job.py tests/test_sdk_poc_suite.py
+        run: python -m compileall -q scripts/sdk_poc.py scripts/sdk_poc_policy.py scripts/sdk_poc_isolation.py scripts/sdk_poc_windows_job.py scripts/sdk_poc_appcontainer.py scripts/sdk_poc_appcontainer_native.py tests/test_sdk_poc_suite.py
       - name: Deterministic regressions only
         run: python -m unittest discover -s tests -p test_sdk_poc_suite.py -v
       - name: Windows kernel job synthetic canary (no SDK)
         if: runner.os == 'Windows'
         run: python -c "import sys,os,json; from pathlib import Path; sys.path.insert(0,'scripts'); from sdk_poc_windows_job import run_job_probe; from sdk_poc_policy import child_env; print(json.dumps(run_job_probe(child_env(os.environ,Path.cwd()),Path.cwd())))"
+  appcontainer-canary:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Synthetic AppContainer, no SDK or account
+        shell: pwsh
+        run: |
+          @'
+          import json, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from sdk_poc_appcontainer import run_appcontainer_probe
+          from sdk_poc_policy import exception_code
+          try:
+              with tempfile.TemporaryDirectory(prefix="herdr-p08-", dir=Path.cwd()) as temp:
+                  result = run_appcontainer_probe(Path(temp))
+                  print(json.dumps(result))
+                  if not result["checks"] or any(v != "PASS" for v in result["checks"].values()):
+                      raise SystemExit(1)
+          except Exception as exc:
+              print(json.dumps({"status":"FAIL_OR_BLOCKED","code":exception_code(exc)}))
+              raise SystemExit(1)
+          '@ | python -
