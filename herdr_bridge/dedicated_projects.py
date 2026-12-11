@@ -10,8 +10,9 @@ from pathlib import Path
 import json
 import os
 import shutil
+import subprocess
 
-from .core import Bridge, _state, _is_local_address
+from .core import Bridge, BridgeError, _state, _is_local_address
 from .dedicated_registry import (
     parse_registry, canonical_directory, require, overlaps, unique_object,
     SDK_VERSION, valid_branch, DedicatedAgent, AGENT_ID, validate_git_marker,
@@ -20,6 +21,8 @@ from .dedicated_profiles import discover_profiles, selected_profile
 from .profiles import profile_command
 from .dedicated_adapter import REPOSITORY, git_identity, fixed_command
 from .dedicated_policy import child_env, strict_path
+from .dedicated_trace import event, exception_facts
+from .dedicated_adapter import diagnostic_step
 
 CONFIG_ENV = "HERDR_BRIDGE_CONFIG"
 
@@ -95,14 +98,61 @@ def registered_project(name, mode=None, *, path=None):
     return registry.resolve(name, "task")
 
 
+def pilot_hc(executable, args, timeout=30):
+    """Only the local read-only terminal inventory, with typed diagnostics."""
+    require(args == ["ls", "--all", "--json"], "PILOT_HERDR_COMMAND_NOT_ALLOWED")
+    with diagnostic_step("HERDR_COMMAND"):
+        found = shutil.which(executable)
+        event("HERDR_EXECUTABLE", "inspect", found=bool(found))
+        require(bool(found), "HERDR_EXECUTABLE_NOT_FOUND")
+        env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}
+        event("HERDR_ENV", "inspect", has_path=bool(env.get("PATH")),
+              has_home=bool(env.get("USERPROFILE") or env.get("HOME")),
+              has_localappdata=bool(env.get("LOCALAPPDATA")),
+              has_appdata=bool(env.get("APPDATA")),
+              has_herdr_vars=any(k.upper().startswith(("HERDR_", "HC_"))
+                                 and k != CONFIG_ENV for k in env))
+        result = subprocess.run([found, *args], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, check=False, shell=False,
+                                env=env, stdin=subprocess.DEVNULL)
+        # Classify fixed diagnostic markers; never retain stdout/stderr.
+        message = (result.stderr + "\n" + result.stdout[:4096]).lower()
+        reason = "UNCLASSIFIED"
+        for markers, label in (
+            (("access is denied", "permission denied", "os error 5"), "ACCESS_DENIED"),
+            (("connection refused", "actively refused", "10061"), "CONNECTION_REFUSED"),
+            (("named pipe", "pipe", "socket"), "IPC_ERROR"),
+            (("not running", "not started", "daemon"), "DAEMON_UNAVAILABLE"),
+            (("not found", "cannot find", "os error 2"), "RESOURCE_NOT_FOUND"),
+            (("unknown option", "unexpected argument", "unrecognized"), "CLI_ARGUMENT_ERROR"),
+        ):
+            if any(marker in message for marker in markers):
+                reason = label
+                break
+        event("HERDR_COMMAND", "exit", returncode=result.returncode,
+              stdout_chars=len(result.stdout), stderr_chars=len(result.stderr),
+              reason=reason if result.returncode else "OK")
+        require(result.returncode == 0, "HERDR_COMMAND_EXIT:" + reason)
+        require(len(result.stdout) <= 1024 * 1024, "HERDR_OUTPUT_TOO_LARGE")
+        return result.stdout
+
+
 def assert_no_legacy_terminal(agent, path=None):
     """Conservative gate against concurrent Herdr CLI activity.
 
     Inspect all local records, not only MCP-authorized ones. Unknown terminal
     metadata fails closed. Cannot rule out non-Herdr processes or future races.
     """
-    bridge = Bridge(config_path() if path is None else path)
-    for row in bridge._ls():
+    with diagnostic_step("HERDR_CONFIG"):
+        bridge = Bridge(config_path() if path is None else path, runner=pilot_hc)
+    with diagnostic_step("HERDR_INVENTORY"):
+        try:
+            rows = bridge._ls()
+        except BridgeError:
+            require(False, "HERDR_INVENTORY_INVALID_JSON_OR_SHAPE")
+    event("HERDR_INVENTORY", "inspect", terminal_count=len(rows))
+    for row in rows:
         if not _is_local_address(row.get("address")):
             continue
         if _state(row) == "finished":
