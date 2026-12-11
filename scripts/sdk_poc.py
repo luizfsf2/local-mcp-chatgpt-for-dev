@@ -24,7 +24,7 @@ import tomllib
 from sdk_poc_policy import (
     FLAGS, VERSION, GateError, child_env, cli_flags, exception_code,
     message_turn, require, strict_path, terminal_status, verify_account,
-    verify_config,
+    verify_config, verify_cli_flags,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +62,7 @@ def profile():
     require(home == strict_path(expected), "PROFILE_MISMATCH")
     config_path = strict_path(home / "config.toml")
     with config_path.open("rb") as f:
-        verify_config(tomllib.load(f), effective=False)
+        verify_config(tomllib.load(f), effective=False, defer_unset=True)
     return home
 
 
@@ -93,7 +93,7 @@ def feature_preflight(env):
     result = fixed_run([cli_path(), "features", "list"], env)
     require(result.returncode == 0, "CLI_FEATURE_QUERY_FAILED")
     flags = cli_flags(result.stdout)
-    require(all(flags.get(name) is False for name in FLAGS), "CLI_FEATURES_NOT_DISABLED")
+    verify_cli_flags(flags)
     return flags
 
 
@@ -114,9 +114,11 @@ def rpc_client(env, cwd=ROOT):
         client.close()
 
 
-def effective_preflight(env):
+def effective_preflight(env, flags=None):
     from openai_codex.generated.v2_all import ConfigReadResponse
-    flags = feature_preflight(env)
+    if flags is None:
+        flags = feature_preflight(env)
+    verify_cli_flags(flags)
     with rpc_client(env) as client:
         verify_account(dump_model(client.account_read({"refreshToken": False})))
         response = client.request(
@@ -480,11 +482,12 @@ def worker(case, run):
             "ISOLATION_OPT_IN_REQUIRED")
     env = child_env(os.environ, profile())
     version_preflight(env)
+    flags = feature_preflight(env)
     if case not in {"transport", "config"}:
-        effective_preflight(env)
+        effective_preflight(env, flags)
     actions = {
         "transport": lambda: transport(env),
-        "config": lambda: (effective_preflight(env) or {"account": "chatgpt", "flags": len(FLAGS)}),
+        "config": lambda: (effective_preflight(env, flags) or {"account": "chatgpt", "flags": len(FLAGS)}),
         "inference": lambda: baseline_thread(env, run),
         "resume": lambda: resumed_thread(env, run),
         "human_verify": lambda: human_verify(env, run),
@@ -671,12 +674,13 @@ def main():
                         help="Run interactive CLI handoff (operator must type the fixed canary).")
     parser.add_argument("--recover-thread", help="Explicit disposable thread ID for crash-recovery only.")
     args = parser.parse_args()
+    # Refuse CI and invalid selections before accessing the local profile.
+    require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
+    order = build_plan(args)
     home = profile()
     env = child_env(os.environ, home)
     version_preflight(env)
-    # Never run locally authenticated tests via public CI.
-    require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
-    order = build_plan(args)
+    feature_preflight(env)
     if RUNS.exists():
         strict_path(RUNS)
     else:
