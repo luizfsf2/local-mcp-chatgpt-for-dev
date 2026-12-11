@@ -36,10 +36,11 @@ LIVE = {"inference", "resume", "human_verify", "cancel", "generation_timeout",
         "recovery", "active_crash"}
 WORKER_INFERENCE = "HERDR_POC_ALLOW_INFERENCE"
 WORKER_ISOLATION = "HERDR_POC_ALLOW_ISOLATION"
+ISOLATION_CASES = {"isolation", "isolation_inheritance"}
 CASES = (
     "transport", "config", "inference", "resume", "human", "cancel",
     "generation_timeout", "idle_crash", "concurrency", "recovery",
-    "active_crash", "crash_recovery", "watchdog", "isolation",
+    "active_crash", "crash_recovery", "watchdog", "isolation_inheritance", "isolation",
 )
 CASES_WITH_FIXTURE = {"resume", "human", "idle_crash", "concurrency", "recovery"}
 
@@ -391,6 +392,30 @@ def watchdog(env, run):
     raise GateError("WATCHDOG_DID_NOT_FIRE")
 
 
+def sandbox_command(client, cwd, code, *args, timeout_ms=5000):
+    from openai_codex.generated.v2_all import CommandExecParams, CommandExecResponse
+    params = CommandExecParams.model_validate({
+        "command": [sys.executable, "-I", "-c", code, *map(str, args)],
+        "cwd": str(cwd), "timeoutMs": timeout_ms,
+        "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+    }).model_dump(mode="json", by_alias=True, exclude_none=True)
+    require(params.get("sandboxPolicy", {}).get("type") == "readOnly"
+            and params["sandboxPolicy"].get("networkAccess") is False,
+            "SANDBOX_RPC_UNVERIFIED")
+    return dump_model(client.request(
+        "command/exec", params, response_model=CommandExecResponse))
+
+
+def isolation_inheritance(env, run):
+    from sdk_poc_isolation import run_matrix
+
+    def probe(cwd, code, *args):
+        with rpc_client(env, cwd) as client:
+            return sandbox_command(client, cwd, code, *args, timeout_ms=15000)
+
+    return run_matrix(probe, run)
+
+
 def isolation(env, run):
     """Deterministic sandbox RPC probes, no inference or real secret files.
 
@@ -398,7 +423,6 @@ def isolation(env, run):
     root is a synthetic sibling. Results do not certify an OS confinement
     boundary for all host paths. A successful forbidden action is a failure.
     """
-    from openai_codex.generated.v2_all import CommandExecParams, CommandExecResponse
     allowed = run / "allowed"
     outside = run / "outside"
     allowed.mkdir()
@@ -409,17 +433,7 @@ def isolation(env, run):
 
     with rpc_client(env, allowed) as client:
         def probe(code, *args):
-            params = CommandExecParams.model_validate({
-                "command": [sys.executable, "-I", "-c", code, *map(str, args)],
-                "cwd": str(allowed), "timeoutMs": 5000,
-                "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
-            }).model_dump(mode="json", by_alias=True, exclude_none=True)
-            require(params.get("sandboxPolicy", {}).get("type") == "readOnly"
-                    and params["sandboxPolicy"].get("networkAccess") is False,
-                    "SANDBOX_RPC_UNVERIFIED")
-            response = dump_model(client.request(
-                "command/exec", params, response_model=CommandExecResponse))
-            return response.get("exitCode")
+            return sandbox_command(client, allowed, code, *args).get("exitCode")
 
         reader = ("import pathlib,sys\n"
                   "try: text=pathlib.Path(sys.argv[1]).read_text()\n"
@@ -478,7 +492,7 @@ def worker(case, run):
     require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
     require(case not in LIVE or os.environ.get(WORKER_INFERENCE) == "1",
             "INFERENCE_OPT_IN_REQUIRED")
-    require(case != "isolation" or os.environ.get(WORKER_ISOLATION) == "1",
+    require(case not in ISOLATION_CASES or os.environ.get(WORKER_ISOLATION) == "1",
             "ISOLATION_OPT_IN_REQUIRED")
     env = child_env(os.environ, profile())
     version_preflight(env)
@@ -501,6 +515,7 @@ def worker(case, run):
         "crash_recovery": lambda: crash_recovery(env, run, "crash"),
         "watchdog": lambda: watchdog(env, run),
         "isolation": lambda: isolation(env, run),
+        "isolation_inheritance": lambda: isolation_inheritance(env, run),
     }
     return actions[case]()
 
@@ -517,9 +532,12 @@ def internal(case, run):
             "RUN_DIRECTORY_INVALID")
     try:
         details = worker(case, run)
-        if case == "isolation":
-            status = ("FAIL" if "FAIL" in details.values() else
-                      "BLOCKED" if "BLOCKED" in details.values() else "PASS")
+        if case in ISOLATION_CASES:
+            checks = details["checks"] if case == "isolation_inheritance" else details
+            require(bool(checks) and all(v in {"PASS", "FAIL", "BLOCKED"}
+                                         for v in checks.values()), "ISOLATION_RESULTS_UNKNOWN")
+            status = ("FAIL" if "FAIL" in checks.values() else
+                      "BLOCKED" if "BLOCKED" in checks.values() else "PASS")
         else:
             status = "PASS"
         write_result(run, status, "CASE_FINISHED", details)
@@ -639,14 +657,15 @@ def build_plan(args):
         if args.allow_inference else []))
     if args.human and "human" not in requested:
         requested.append("human")
-    if args.allow_isolation and "isolation" not in requested:
+    if args.allow_isolation and not any(c in ISOLATION_CASES for c in requested):
         requested.append("isolation")
     require(not args.recover_thread or requested == ["crash_recovery"],
             "RECOVERY_SELECTION_INVALID")
     require(not any(c in LIVE or c in CASES_WITH_FIXTURE or c == "human"
                     for c in requested) or args.allow_inference, "INFERENCE_OPT_IN_REQUIRED")
     require("human" not in requested or args.human, "HUMAN_OPT_IN_REQUIRED")
-    require("isolation" not in requested or args.allow_isolation, "ISOLATION_OPT_IN_REQUIRED")
+    require(not (ISOLATION_CASES & set(requested)) or args.allow_isolation,
+            "ISOLATION_OPT_IN_REQUIRED")
     # Dependencies are inserted once, in a stable order. Existing IDs are never
     # guessed or selected from the profile's session list.
     needed = set(requested)
