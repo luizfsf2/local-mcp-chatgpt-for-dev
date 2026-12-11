@@ -80,11 +80,12 @@ def worker_entry(argv):
         event("WORKER", "start", has_thread=thread_id is not None)
         request = read_json(folder / "request.json")
         require(isinstance(request, dict) and set(request) == {
-            "identity", "mode", "allow_inference", "message"},
+            "identity", "mode", "allow_inference", "message", "herdr_checked"},
             "PILOT_REQUEST_INVALID")
         require(request["identity"] == identity(agent) and request["mode"] == mode,
                 "PILOT_REQUEST_MISMATCH")
         require(request["allow_inference"] is (mode == "run"), "INFERENCE_OPT_IN_REQUIRED")
+        require(request["herdr_checked"] is True, "HERDR_PARENT_CHECK_REQUIRED")
         message = request["message"]
         if mode == "run":
             require(isinstance(message, str) and 0 < len(message) <= MAX_PROMPT
@@ -92,13 +93,10 @@ def worker_entry(argv):
         else:
             require(message is None, "PILOT_REQUEST_INVALID")
         (folder / "request.json").unlink()
-        with diagnostic_step("HERDR_PREFLIGHT"):
-            assert_no_legacy_terminal(agent)
+        event("HERDR_PARENT_CHECK", "pass")
         with diagnostic_step("ADAPTER_PREFLIGHT"):
             config = prepare_adapter(agent, thread_id)
         if mode == "run":
-            with diagnostic_step("HERDR_PREFLIGHT"):
-                assert_no_legacy_terminal(agent)
             stage = "writer"
             with open_writer(agent, config, thread_id) as (thread, restrictions):
                 store.remember_thread(run_id, thread.id)
@@ -140,10 +138,23 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
     try:
         trace.enter_context(trace_file(folder, "parent"))
         event("PILOT", "start", inference=allow_inference)
+        # The trusted operator process owns Herdr administration. A
+        # detached worker must not contact the interactive Herdr daemon.
+        # Check immediately before launch for every operation; failures
+        # cannot authorize a worker or leave an uncertain model turn.
+        try:
+            with diagnostic_step("HERDR_PREFLIGHT"):
+                assert_no_legacy_terminal(agent)
+        except Exception as exc:
+            result = {"status": "FAIL", "stage": "preflight", "code": safe_code(exc)}
+            write_json(folder / "result.json", result)
+            blocked = False
+            event("PILOT", "fail", code=result["code"], blocked=False)
+            return {**result, "run_id": run_id, "session_blocked": False}
         event("SUPERVISOR", "start")
         write_json(folder / "request.json", {"identity": identity(agent),
                                              "mode": mode, "allow_inference": allow_inference,
-                                             "message": message})
+                                             "message": message, "herdr_checked": True})
         exit_code = launch(agent, run_id, mode)
         event("SUPERVISOR", "exit", returncode=exit_code)
         result = read_json(folder / "result.json")
