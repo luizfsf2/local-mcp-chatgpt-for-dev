@@ -12,6 +12,7 @@ import uuid
 from .dedicated_registry import RegistryError, load_registry, canonical_directory, require
 from .dedicated_adapter import (
     REPOSITORY, MAX_PROMPT, native_id, prepare_adapter, open_writer, execute_turn,
+    diagnostic_step,
 )
 from .dedicated_session import SessionStore, identity
 from .dedicated_profiles import discover_profiles
@@ -86,10 +87,13 @@ def worker_entry(argv):
         else:
             require(message is None, "PILOT_REQUEST_INVALID")
         (folder / "request.json").unlink()
-        assert_no_legacy_terminal(agent)
-        config = prepare_adapter(agent, thread_id)
-        if mode == "run":
+        with diagnostic_step("HERDR_PREFLIGHT"):
             assert_no_legacy_terminal(agent)
+        with diagnostic_step("ADAPTER_PREFLIGHT"):
+            config = prepare_adapter(agent, thread_id)
+        if mode == "run":
+            with diagnostic_step("HERDR_PREFLIGHT"):
+                assert_no_legacy_terminal(agent)
             stage = "writer"
             with open_writer(agent, config, thread_id) as (thread, restrictions):
                 store.remember_thread(run_id, thread.id)
