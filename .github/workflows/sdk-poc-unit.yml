@@ -22,3 +22,6 @@ jobs:
         run: python -m compileall -q scripts/sdk_poc.py scripts/sdk_poc_policy.py scripts/sdk_poc_isolation.py scripts/sdk_poc_windows_job.py tests/test_sdk_poc_suite.py
       - name: Deterministic regressions only
         run: python -m unittest discover -s tests -p test_sdk_poc_suite.py -v
+      - name: Windows kernel job synthetic canary (no SDK)
+        if: runner.os == 'Windows'
+        run: python -c "import sys,os,json; from pathlib import Path; sys.path.insert(0,'scripts'); from sdk_poc_windows_job import run_job_probe; from sdk_poc_policy import child_env; print(json.dumps(run_job_probe(child_env(os.environ,Path.cwd()),Path.cwd())))"
