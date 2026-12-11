@@ -18,6 +18,7 @@ from .dedicated_job import (
 from .dedicated_registry import require
 from .dedicated_adapter import REPOSITORY, native_id
 from .dedicated_policy import child_env, strict_path
+from .dedicated_projects import CONFIG_ENV, config_path
 
 TIMEOUT_MS = 180000
 CREATE_FLAGS = 0x00000004 | 0x00000400 | 0x08000000
@@ -74,6 +75,9 @@ def run_worker(agent, run_id, mode):
     require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
     command = worker_command(agent, run_id, mode)
     env = child_env(os.environ, agent.profile)
+    # Only the trusted local config location is propagated to the worker;
+    # child_env used by the SDK strips this variable again.
+    env[CONFIG_ENV] = str(config_path())
     block = C.create_unicode_buffer(
         "\0".join(k + "=" + env[k] for k in sorted(env, key=str.upper)) + "\0\0")
     k = native()
