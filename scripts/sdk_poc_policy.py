@@ -61,15 +61,23 @@ def cli_flags(output):
     return result
 
 
-def verify_config(config, *, effective, cli=None):
+def verify_config(config, *, effective, cli=None, defer_unset=False):
+    """Defer only absent local TOML flags, never explicit unsafe values.
+
+    The caller must verify every flag via CLI before opening a runtime.
+    Effective SDK verification remains mandatory before any model turn.
+    """
+    require(not (effective and defer_unset), "INVALID_CONFIG_VALIDATION_MODE")
     require(isinstance(config, dict), "CONFIG_SHAPE")
     for key, value in POLICIES.items():
-        require(config.get(key) == value, "POLICY_MISMATCH")
+        require(config.get(key) == value, f"POLICY_MISMATCH:{key}")
     mcp = config.get("mcp_servers", {} if not effective else None)
     require(isinstance(mcp, dict) and not mcp, "MCP_NOT_EMPTY_OR_UNKNOWN")
     features = config.get("features")
     require(isinstance(features, dict), "FEATURES_UNKNOWN")
     for name in FLAGS:
+        if not effective and defer_unset and name not in features:
+            continue
         value = features.get(name)
         # Only the observed 0.175.0 network_proxy serialization discrepancy
         # is accepted in the PoC, with an explicit independent CLI reading.
@@ -77,10 +85,18 @@ def verify_config(config, *, effective, cli=None):
             require(cli is not None and cli.get(name) is False,
                     "NETWORK_PROXY_UNKNOWN")
         else:
-            require(disabled(value), "FEATURE_NOT_DISABLED")
+            layer = "SDK" if effective else "TOML"
+            reason = "MISSING" if name not in features else "NOT_DISABLED"
+            require(disabled(value), f"FEATURE_{layer}_{reason}:{name}")
     if effective:
-        require(cli is not None and all(cli.get(n) is False for n in FLAGS),
-                "CLI_FEATURES_NOT_DISABLED")
+        verify_cli_flags(cli)
+
+
+def verify_cli_flags(flags):
+    require(isinstance(flags, dict), "CLI_FEATURES_UNKNOWN")
+    for name in FLAGS:
+        require(flags.get(name) is False,
+                f"FEATURE_CLI_NOT_DISABLED:{name}")
 
 
 def verify_account(data):
