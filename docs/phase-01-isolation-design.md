@@ -12,8 +12,8 @@ O SDK local continua candidato para inferência e continuidade humana. MCP não 
 3. Windows Sandbox/VM dedicada com networking desabilitado, mapeamentos mínimos e sem perfil de inferência: alternativa se AppContainer não atender. Não presumir ausência de loopback interno, nem compatibilidade com Herdr; reexecutar canários.
 Não aplicar regra de firewall global por nome de python.exe/codex.exe, nem bloquear atualizações. Não migrar para API paga ou cloud por causa deste resultado.
 ## Gates para continuar
-- P07.6: recuperar thread descartável já existente sem outro turno; examinar estado terminal, propriedade. A ausência de filhos antigos não pode ser reconstituída retroativamente.
-- P07.8 (process_job): canário sintético de contenção kernel, sem SDK novo, sem inferência; separado do watchdog anterior. Não equivale a isolamento de rede.
+- P07.6: PASS local, thread recuperada com estado interrupted e propriedade de escrita adquirida, sem novo turno. A ausência de filhos antigos não pode ser reconstituída retroativamente.
+- P07.8 (process_job): PASS CI e Windows local, associação confirmada, 2 ativos antes e 0 após término explícito. Não equivale a isolamento de rede nem comprova crash do supervisor ou kill-on-close efetivo.
 - P08.3: PoC de executor isolado aprovada pelo operador; repetir canários de leitura, escrita, rede e herança, mais teste de acesso a perfil sintético e comunicação com host. Sem segredos reais. Symlink bloqueado permanece pendente. Não alterar critério original silenciosamente.
 - Fases 02–04 podem desenvolver registro/política/operadores com mocks sem habilitar produção. Promoção condicionada aos gates existentes, incluindo P09 e revisão de termos. Claude P10 permanece condicionado.
 ## Referências primárias
