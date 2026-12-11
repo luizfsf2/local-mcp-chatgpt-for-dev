@@ -16,3 +16,7 @@ dist/
 # Local SDK PoC environment and private fixture state
 .venv-codex-poc/
 .poc-sdk-runs/
+
+# Dedicated pilot local registry and state
+dedicated-agents.json
+.dedicated-pilot/
