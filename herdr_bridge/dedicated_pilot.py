@@ -15,6 +15,7 @@ from .dedicated_adapter import (
 )
 from .dedicated_session import SessionStore, identity
 from .dedicated_profiles import discover_profiles
+from .dedicated_projects import registered_project, assert_no_legacy_terminal
 from .dedicated_supervisor import run_worker
 from .dedicated_policy import GateError, exception_code, strict_path
 
@@ -30,17 +31,7 @@ def safe_code(exc):
 
 
 def registered(agent_id, mode=None):
-    strict_path(REGISTRY)
-    require(REGISTRY.is_file(), "PILOT_REGISTRY_MISSING")
-    registry = load_registry(REGISTRY)
-    if mode == "check":
-        # Local no-turn preflight may inspect an explicitly selected disabled
-        # record. This never authorizes run mode or changes the registry.
-        require(agent_id in registry.agents, "AGENT_UNKNOWN")
-        agent = registry.agents[agent_id]
-        require("task" in agent.operations, "OPERATION_NOT_ALLOWED")
-        return replace(agent, enabled=True)
-    return registry.resolve(agent_id, "task")
+    return registered_project(agent_id, mode)
 
 
 def run_directory(agent, run_id, *, create=False):
@@ -95,8 +86,10 @@ def worker_entry(argv):
         else:
             require(message is None, "PILOT_REQUEST_INVALID")
         (folder / "request.json").unlink()
+        assert_no_legacy_terminal(agent)
         config = prepare_adapter(agent, thread_id)
         if mode == "run":
+            assert_no_legacy_terminal(agent)
             stage = "writer"
             with open_writer(agent, config, thread_id) as (thread, restrictions):
                 store.remember_thread(run_id, thread.id)
