@@ -19,6 +19,7 @@ from .dedicated_registry import require
 from .dedicated_adapter import REPOSITORY, native_id
 from .dedicated_policy import child_env, strict_path
 from .dedicated_projects import CONFIG_ENV, config_path
+from .dedicated_trace import event
 
 TIMEOUT_MS = 180000
 CREATE_FLAGS = 0x00000004 | 0x00000400 | 0x08000000
@@ -78,6 +79,11 @@ def run_worker(agent, run_id, mode):
     # Only the trusted local config location is propagated to the worker;
     # child_env used by the SDK strips this variable again.
     env[CONFIG_ENV] = str(config_path())
+    event("SUPERVISOR_ENV", "inspect",
+          parent_has_herdr_vars=any(k.upper().startswith(("HERDR_", "HC_"))
+                                     and k != CONFIG_ENV for k in os.environ),
+          worker_has_herdr_vars=any(k.upper().startswith(("HERDR_", "HC_"))
+                                     and k != CONFIG_ENV for k in env))
     block = C.create_unicode_buffer(
         "\0".join(k + "=" + env[k] for k in sorted(env, key=str.upper)) + "\0\0")
     k = native()
@@ -99,13 +105,17 @@ def run_worker(agent, run_id, mode):
         created = k.CreateProcessW(command[0], cmd, None, None, False,
                                    CREATE_FLAGS, block, str(REPOSITORY),
                                    C.byref(startup), C.byref(info))
+        if not created:
+            event("SUPERVISOR_CREATE", "fail", winerror=C.get_last_error())
         require(bool(created), "PILOT_WORKER_CREATE_FAILED")
+        event("SUPERVISOR_CREATE", "pass")
         require(bool(k.AssignProcessToJobObject(job, info.hProcess)),
                 "PILOT_JOB_ASSIGN_FAILED")
         assigned = True
         member = W.BOOL()
         require(bool(k.IsProcessInJob(info.hProcess, job, C.byref(member))) and
                 bool(member.value), "PILOT_JOB_MEMBERSHIP_MISSING")
+        event("SUPERVISOR_JOB", "pass", member=True)
         require(k.ResumeThread(info.hThread) == 1, "PILOT_WORKER_RESUME_FAILED")
         require(k.WaitForSingleObject(info.hProcess, TIMEOUT_MS) == 0,
                 "PILOT_WORKER_TIMEOUT_OR_WAIT_FAILED")
@@ -113,6 +123,8 @@ def run_worker(agent, run_id, mode):
         require(bool(k.GetExitCodeProcess(info.hProcess, C.byref(status))),
                 "PILOT_WORKER_EXIT_UNKNOWN")
         counts = wait_count(k, job, lambda n: n == 0, 5)
+        event("SUPERVISOR_JOB", "exit", active_processes=int(counts.ActiveProcesses),
+              returncode=int(status.value))
         require(counts.ActiveProcesses == 0, "PILOT_JOB_NOT_EMPTY")
         return int(status.value)
     finally:
