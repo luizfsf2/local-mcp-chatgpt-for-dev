@@ -535,6 +535,93 @@ def show_lifecycle_diagnostics(path):
     notice(json.dumps(data, ensure_ascii=False, indent=2), title="Diagnóstico do ciclo de vida")
 
 
+def dedicated_panel(cfg):
+    """Administrative pilot menu; no changes to the legacy configuration."""
+    from .dedicated_profiles import discover_profiles as discover_account_profiles
+    from .dedicated_provision import make_plan, provision, registry_data, validate_and_enable
+    from .dedicated_pilot import perform, CANARY, safe_code
+    from .dedicated_registry import parse_registry
+    from .dedicated_session import SessionStore
+
+    while True:
+        try:
+            data = registry_data()
+            registry = parse_registry(data)
+            options = [("create", "Criar agente dedicado Codex")]
+            options.extend(("agent:" + key,
+                            f"{key} | {agent.branch} | "
+                            f"{'habilitado' if agent.enabled else 'aguardando validação'}")
+                           for key, agent in registry.agents.items())
+            options.append(("back", "Voltar"))
+            selected = choose("Agentes dedicados — piloto", options,
+                              "Somente o próprio repositório, sem dados sensíveis. "
+                              "Claude continua no gateway legado.")
+            if not selected or selected == "back":
+                return
+            if selected == "create":
+                project = pick_project(cfg)
+                if not project:
+                    continue
+                spec = cfg["projects"][project]
+                if "codex" not in spec.get("agents", ["claude", "codex"]):
+                    notice("Codex não está autorizado neste projeto.")
+                    continue
+                sources = worktrees(Path(os.path.expandvars(os.path.expanduser(spec["path"]))))
+                # Only the exact authorized source, not all sibling worktrees.
+                source = Path(os.path.expandvars(os.path.expanduser(spec["path"]))).resolve()
+                branches = [r["branch"] for r in sources if Path(r["path"]).resolve() == source
+                            and r["branch"] != "detached"]
+                if len(branches) != 1:
+                    notice("Branch de origem não confirmada.")
+                    continue
+                candidates = discover_account_profiles()
+                profile = choose("Conta Codex", [
+                    (p.path, f"{p.name} | {p.path}") for p in candidates if p.runtime == "codex"
+                ], "Selecione o perfil existente; autenticação ainda não verificada.")
+                if profile is None:
+                    continue
+                identifier = ask("Agente dedicado", "ID (a-z, 0-9, hífen):", "herdr-pilot")
+                if not identifier:
+                    continue
+                plan = make_plan(source, branches[0], identifier, profile)
+                if not confirm(f"Criar agente desabilitado?\n"
+                               f"Origem: {plan.base_branch} @ {plan.commit[:12]}\n"
+                               f"Branch: {plan.branch}\nWorktree: {plan.worktree}\n"
+                               f"Perfil existente: {plan.profile}\nArtefatos: {plan.artifacts}\n"
+                               "Somente tarefas read-only. Nenhum login, turno ou Git remoto."):
+                    continue
+                agent = provision(plan)
+                notice(f"Agente {agent.agent_id} cadastrado. "
+                       "Selecione-o no painel para validar e habilitar.")
+                continue
+            agent = registry.agents[selected.removeprefix("agent:")]
+            if not agent.enabled:
+                if confirm("Validar a conta e as políticas sem inferência e, "
+                           "se aprovado, habilitar este agente para o piloto local?\n"
+                           "P08 não aprovado; use apenas dados descartáveis."):
+                    result = validate_and_enable(agent.agent_id)
+                    notice(f"Agente habilitado. Preflight: {result['status']}.")
+                continue
+            if not registry.pilot_enabled:
+                notice("Piloto global desabilitado.")
+                continue
+            state = SessionStore(agent).status()
+            action = choose(agent.agent_id, [
+                ("check", "Validar ambiente sem inferência"),
+                ("run", "Executar canário do piloto"),
+                ("back", "Voltar"),
+            ], f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}")
+            if action == "check":
+                result = perform(agent, "check")
+                notice(json.dumps(result, ensure_ascii=False))
+            elif action == "run" and confirm("Executar um turno real na conta selecionada?\n"
+                                             "Confirme consumo e autorização de uso."):
+                result = perform(agent, "run", CANARY, allow_inference=True)
+                notice(json.dumps(result, ensure_ascii=False))
+        except Exception as exc:
+            notice(safe_code(exc), title="Piloto — operação não concluída")
+
+
 def main():
     while True:
         try:
@@ -556,6 +643,7 @@ def main():
             else:
                 subtitle += "Cadastre seu primeiro projeto."
             options.append(("add", "Cadastrar projeto / worktree"))
+            options.append(("dedicated", "Agentes dedicados — piloto Codex"))
             if cfg["projects"]:
                 options.append(("doctor", "Diagnóstico local"))
             options.extend([("diagnostics", "Ver log e diagnóstico de persistência"),
@@ -568,6 +656,8 @@ def main():
                 project_panel(CONFIG, action.removeprefix("project:"))
             elif action == "add":
                 add_project(CONFIG, cfg)
+            elif action == "dedicated":
+                dedicated_panel(cfg)
             elif action == "doctor":
                 doctor(CONFIG)
             elif action == "diagnostics":
