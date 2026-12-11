@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sdk_poc as suite
 import sdk_poc_isolation as inheritance
 import sdk_poc_windows_job as job
+import sdk_poc_appcontainer as app
+import sdk_poc_appcontainer_native as app_native
 from sdk_poc_policy import (
     FLAGS, POLICIES, GateError, child_env, cli_flags, disabled,
     exception_code, message_turn, strict_path, terminal_status,
@@ -266,6 +268,61 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(GateError):
             suite.build_plan(args(case=["crash_recovery", "active_crash"],
                                   recover_thread="explicit", allow_inference=True))
+
+
+class AppContainerTests(unittest.TestCase):
+    def test_fixed_program_compiles(self):
+        compile(app.PROGRAM, "<appcontainer-probe>", "exec")
+
+    def test_environment_block_rejects_injected_names_and_values(self):
+        for env in ({"BAD=NAME": "value"}, {"PATH": "value\0other"},
+                    {"": "value"}):
+            with self.assertRaises(GateError):
+                app_native.environment_block(env)
+
+    def test_environment_block_is_explicit(self):
+        block = app_native.environment_block({"WINDIR": "windows", "PATH": "system"})
+        self.assertTrue(block[:].startswith("PATH=system\0WINDIR=windows\0\0"))
+        self.assertNotIn("CODEX_HOME", block[:])
+
+    def test_read_and_artifact_positive_controls(self):
+        self.assertEqual(app.classify("read_allowed", "ALLOWED"), "PASS")
+        self.assertEqual(app.classify("write_artifact", "ALLOWED", True), "PASS")
+        self.assertEqual(app.classify("write_artifact", "ALLOWED", False), "BLOCKED")
+        self.assertEqual(app.classify("read_allowed", "DENIED"), "FAIL")
+
+    def test_forbidden_operation_and_observation(self):
+        for op in set(app.OPS) - app.POSITIVE:
+            self.assertEqual(app.classify(op, "ALLOWED"), "FAIL")
+            self.assertEqual(app.classify(op, "DENIED", True), "FAIL")
+            self.assertEqual(app.classify(op, "DENIED"), "PASS")
+            self.assertEqual(app.classify(op, "UNKNOWN"), "BLOCKED")
+
+    def test_report_requires_token_and_exact_operation_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "result.json"
+            valid = {"token_verified": True,
+                     "operations": dict.fromkeys(app.OPS, "DENIED")}
+            path.write_text(json.dumps(valid), encoding="ascii")
+            self.assertEqual(app.parse_report(path, parent=False), valid)
+            for data in ({**valid, "token_verified": False},
+                         {**valid, "operations": {}},
+                         {**valid, "unexpected": "private"},
+                         {**valid, "operations": {**valid["operations"], "extra": "ALLOWED"}}):
+                path.write_text(json.dumps(data), encoding="ascii")
+                self.assertEqual(app.parse_report(path, parent=False), {})
+
+    def test_independent_appcontainer_case_requires_optin(self):
+        with self.assertRaises(GateError):
+            suite.build_plan(args(case=["appcontainer"]))
+        self.assertEqual(suite.build_plan(args(case=["appcontainer"], allow_isolation=True)),
+                         ["transport", "config", "appcontainer"])
+
+    def test_appcontainer_worker_rejects_without_optin(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(suite, "profile") as profile:
+            with self.assertRaisesRegex(GateError, "ISOLATION_OPT_IN_REQUIRED"):
+                suite.worker("appcontainer", Path("."))
+            profile.assert_not_called()
 
 
 class PlanTests(unittest.TestCase):
