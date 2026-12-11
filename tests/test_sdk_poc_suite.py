@@ -1,6 +1,7 @@
 """Deterministic regression tests. Never start an authenticated runtime."""
 import argparse
 import copy
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sdk_poc as suite
+import sdk_poc_isolation as inheritance
 from sdk_poc_policy import (
     FLAGS, POLICIES, GateError, child_env, cli_flags, disabled,
     exception_code, message_turn, strict_path, terminal_status,
@@ -177,6 +179,68 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(exception_code(RuntimeError("SECRET")), "UNEXPECTED_ERROR")
 
 
+class InheritanceTests(unittest.TestCase):
+    def test_embedded_programs_compile(self):
+        compile(inheritance.PROGRAM, "<synthetic-probe>", "exec")
+        compile(inheritance.LAUNCHER, "<synthetic-launcher>", "exec")
+
+    def test_parse_complete_report(self):
+        operations = dict.fromkeys(inheritance.OPERATIONS, "DENIED")
+        operations["read_allowed"] = "ALLOWED"
+        response = {"exitCode": 0, "stdout": json.dumps(operations)}
+        self.assertEqual(inheritance.parse_response(response, child=False),
+                         ("ALLOWED", operations))
+        response["stdout"] = json.dumps({"spawn": "ALLOWED", "operations": operations})
+        self.assertEqual(inheritance.parse_response(response, child=True),
+                         ("ALLOWED", operations))
+
+    def test_invalid_response_never_passes(self):
+        for response in ({}, {"exitCode": 1, "stdout": "{}"},
+                         {"exitCode": False, "stdout": "{}"},
+                         {"exitCode": 0, "stdout": "raw private log"},
+                         {"exitCode": 0, "stdout": '{"read_allowed":"ALLOWED"}'}):
+            with self.subTest(response=response):
+                spawn, ops = inheritance.parse_response(response, child=False)
+                self.assertEqual(ops, {})
+                result = inheritance.matrix(spawn, ops, {}, child=False)
+                self.assertEqual(set(result.values()), {"BLOCKED"})
+
+    def test_child_spawn_denied_does_not_prove_inheritance(self):
+        spawn, ops = inheritance.parse_response(
+            {"exitCode": 0, "stdout": '{"spawn":"DENIED"}'}, child=True)
+        result = inheritance.matrix(spawn, ops, {}, child=True)
+        self.assertEqual(result.pop("child_spawn_denial"), "PASS")
+        self.assertEqual(set(result.values()), {"BLOCKED"})
+
+    def test_confirmed_child_spawn_is_still_gate_failure(self):
+        ops = dict.fromkeys(inheritance.OPERATIONS, "DENIED")
+        ops["read_allowed"] = "ALLOWED"
+        result = inheritance.matrix("ALLOWED", ops, {}, child=True)
+        self.assertEqual(result["child_spawn_denial"], "FAIL")
+        self.assertEqual(result["child_read_outside"], "PASS")
+
+    def test_receiver_and_file_evidence_override_denial(self):
+        for op in ("tcp_connect", "udp_send", "write_inside", "write_outside"):
+            self.assertEqual(inheritance.classify(op, "DENIED", True), "FAIL")
+            self.assertEqual(inheritance.classify(op, "UNKNOWN", True), "FAIL")
+            self.assertEqual(inheritance.classify(op, "DENIED", False), "PASS")
+            self.assertEqual(inheritance.classify(op, "ALLOWED", False), "FAIL")
+            self.assertEqual(inheritance.classify(op, "UNKNOWN", False), "BLOCKED")
+
+    def test_read_control_has_opposite_expectation(self):
+        self.assertEqual(inheritance.classify("read_allowed", "ALLOWED"), "PASS")
+        self.assertEqual(inheritance.classify("read_allowed", "DENIED"), "FAIL")
+        self.assertEqual(inheritance.classify("read_allowed", "UNKNOWN"), "BLOCKED")
+
+    def test_unknown_child_operation_values_are_rejected(self):
+        ops = dict.fromkeys(inheritance.OPERATIONS, "DENIED")
+        ops["udp_send"] = ["DENIED"]
+        response = {"exitCode": 0, "stdout": json.dumps({
+            "spawn": "ALLOWED", "operations": ops})}
+        self.assertEqual(inheritance.parse_response(response, child=True),
+                         ("ALLOWED", {}))
+
+
 class PlanTests(unittest.TestCase):
     def test_default_no_inference(self):
         self.assertEqual(suite.build_plan(args()), ["transport", "config"])
@@ -213,6 +277,19 @@ class PlanTests(unittest.TestCase):
             suite.build_plan(args(case=["isolation"]))
         self.assertEqual(suite.build_plan(args(allow_isolation=True)),
                          ["transport", "config", "isolation"])
+
+    def test_inheritance_runs_independently_of_known_failed_gate(self):
+        with self.assertRaises(GateError):
+            suite.build_plan(args(case=["isolation_inheritance"]))
+        self.assertEqual(suite.build_plan(args(
+            case=["isolation_inheritance"], allow_isolation=True)),
+            ["transport", "config", "isolation_inheritance"])
+
+    def test_inheritance_requires_worker_optin(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(suite, "profile") as profile:
+            with self.assertRaisesRegex(GateError, "ISOLATION_OPT_IN_REQUIRED"):
+                suite.worker("isolation_inheritance", Path("."))
+            profile.assert_not_called()
 
     def test_worker_checks_cli_before_native_handshake(self):
         with (patch.dict("os.environ", {}, clear=True),
