@@ -71,6 +71,21 @@ def overlaps(a, b):
     return a == b or a in b.parents or b in a.parents
 
 
+def validate_git_marker(worktree):
+    """Both ordinary and linked Git checkouts are allowed, not redirects.
+
+    Actual repository and branch identity must still be checked by Git.
+    """
+    marker = worktree / ".git"
+    try:
+        info = marker.lstat()
+    except OSError:
+        raise RegistryError("REGISTRY_GIT_CHECKOUT_REQUIRED") from None
+    require((stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+            and not (getattr(info, "st_file_attributes", 0) & 0x400),
+            "REGISTRY_GIT_CHECKOUT_REQUIRED")
+
+
 def valid_branch(value):
     return (isinstance(value, str) and BRANCH.fullmatch(value) is not None
             and ".." not in value and "//" not in value
@@ -110,6 +125,7 @@ class Registry:
         # repository identity, profile policies and process containment.
         for path in (agent.worktree, agent.profile, agent.artifacts):
             require(canonical_directory(str(path)) == path, "REGISTRY_PATH_CHANGED")
+        validate_git_marker(agent.worktree)
         return agent
 
 
@@ -151,11 +167,7 @@ def parse_registry(data):
                 not any(profile != previous and overlaps(profile, previous)
                         for previous in profiles), "REGISTRY_PATH_OVERLAP")
         profiles.add(profile)
-        # Pilot requires an existing linked worktree, never the main checkout.
-        marker = worktree / ".git"
-        require(marker.is_file() and not marker.is_symlink() and
-                not (getattr(marker.lstat(), "st_file_attributes", 0) & 0x400),
-                "REGISTRY_LINKED_WORKTREE_REQUIRED")
+        validate_git_marker(worktree)
         operations = item["operations"]
         require(isinstance(operations, list) and
                 all(isinstance(x, str) and x in OPERATIONS for x in operations) and
