@@ -70,8 +70,9 @@ skill_mcp_dependency_install = false
 memories = false
 network_proxy = false
 daemon_auto_start = false
-daemon_updates = false
 ```
+
+Por decisão do operador, `daemon_updates` fica fora do baseline obrigatório. Manter atualizações normais do Codex e não modificar políticas administrativas nem preferências de atualização. A revalidação de versão pelo worker continua necessária, sem impedir a atualização do software.
 
 A lista é baseline candidato, não certificação de que todas as flags sejam suficientes ou necessárias em versões futuras. `multi_agent` consta como deprecated na CLI observada. Verificar aliases, dependências e mecanismos adicionais (incluindo configuração herdada, skills, conectores e plugins) na versão instalada. Valores ausentes, desconhecidos ou não verificáveis em controles obrigatórios bloqueiam o startup; não presumir que default ou flag desativada prova ausência de ferramentas. Não desativar controles de segurança internos indiscriminadamente.
 
@@ -87,4 +88,4 @@ A lista é baseline candidato, não certificação de que todas as flags sejam s
 Registrar PASS/FAIL/BLOCKED, versão, duração, modo de autenticação sem identificadores pessoais, estado terminal, resultados de canários e confirmação de continuidade humana. Relatórios locais; IDs nativos somente no registro protegido do backend. Não declarar segurança ou ausência de custo com base em documentação. Sem gate aprovado, manter runtime legado e restringir capacidades.
 
 ## Estado atual
-Atualização de 2026-12-10: P01 e P02 aprovados no escopo da PoC; P03 parcial (políticas efetivas e zero MCP confirmados, integrações ainda pendentes de validação). P04-P10 não iniciados. A inicialização manual funcionou; a inicialização aninhada no agente falhou. Consultar docs/phase-01-codex-sdk-evidence.md para evidências e limitações. A PoC não representa migração nem produção aprovadas.
+Atualização de 2026-12-10: P01 e P02 aprovados no escopo da PoC; P03 parcial (políticas efetivas e zero MCP confirmados, 16 flags desativadas na CLI; revalidação pelo SDK pendente). P04-P10 não iniciados. A inicialização manual funcionou; a inicialização aninhada no agente falhou. Consultar docs/phase-01-codex-sdk-evidence.md para evidências e limitações. A PoC não representa migração nem produção aprovadas.
