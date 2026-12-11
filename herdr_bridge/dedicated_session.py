@@ -69,6 +69,11 @@ class SessionStore:
             db.execute("UPDATE session SET phase='busy',run_id=? WHERE singleton=1", (run_id,))
             return row[2]
 
+    def claimed_thread(self, run_id):
+        with self.transaction() as (_, row):
+            require(row[1] == "busy" and row[3] == run_id, "SESSION_OWNER_MISMATCH")
+            return row[2]
+
     def remember_thread(self, run_id, thread_id):
         native_id(thread_id)
         with self.transaction() as (db, row):
