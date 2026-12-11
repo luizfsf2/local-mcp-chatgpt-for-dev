@@ -108,15 +108,47 @@ class PilotTests(unittest.TestCase):
         with (patch.object(pilot, "registered", return_value=self.agent),
               patch.object(pilot, "assert_no_legacy_terminal", side_effect=BridgeError("private-secret")),
               patch.object(pilot, "prepare_adapter") as prepare):
-            result = pilot.perform(self.agent, "check", launch=self.launch_mock)
+            result = pilot.perform(self.agent, "check", launch=self.fail)
             self.assertEqual(result["code"], "HERDR_PREFLIGHT:HERDR_ERROR")
             prepare.assert_not_called()
         folder = self.agent.artifacts / "runs" / result["run_id"]
         log = pilot.read_trace(folder)
         self.assertIn("HERDR_PREFLIGHT", log)
-        self.assertIn("SUPERVISOR", log)
+        self.assertNotIn("SUPERVISOR", log)
+        self.assertFalse((folder / "worker.jsonl").exists())
+        self.assertFalse(result["session_blocked"])
+        self.assertEqual(SessionStore(self.agent).status()["phase"], "idle")
         self.assertIn("HERDR_ERROR", log)
         self.assertNotIn("private-secret", log)
+
+    def test_herdr_inventory_only_in_parent_before_worker(self):
+        order = []
+        def gate(agent):
+            order.append("parent")
+        def launch(agent, run_id, mode):
+            order.append("worker")
+            request = pilot.read_json(pilot.run_directory(agent, run_id) / "request.json")
+            self.assertIs(request["herdr_checked"], True)
+            return self.launch_mock(agent, run_id, mode)
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "assert_no_legacy_terminal", side_effect=gate),
+              patch.object(pilot, "prepare_adapter", return_value=object())):
+            result = pilot.perform(self.agent, "check", launch=launch)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(order, ["parent", "worker"])
+
+    def test_worker_rejects_missing_parent_approval(self):
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter") as prepare):
+            def launch(agent, run_id, mode):
+                path = pilot.run_directory(agent, run_id) / "request.json"
+                request = pilot.read_json(path)
+                request["herdr_checked"] = False
+                path.write_text(json.dumps(request))
+                return self.launch_mock(agent, run_id, mode)
+            result = pilot.perform(self.agent, "check", launch=launch)
+            self.assertEqual(result["code"], "HERDR_PARENT_CHECK_REQUIRED")
+            prepare.assert_not_called()
 
     def test_diagnostic_step_preserves_known_policy_and_hides_raw_error(self):
         from herdr_bridge.dedicated_policy import GateError
