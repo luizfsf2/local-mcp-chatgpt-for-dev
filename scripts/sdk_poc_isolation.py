@@ -123,8 +123,8 @@ def classify(operation, reported, observed=None):
     """PASS requires the expected outcome; uncertainty never passes.
 
     For writes and sends, receiver/filesystem evidence overrides an apparent
-    denial. A claimed successful send without received bytes is inconclusive
-    (UDP) or still a policy violation (successful TCP connection).
+    denial. A successful socket operation violates the strict no-network
+    criterion even if the receiver did not capture the payload.
     """
     if operation == "read_allowed":
         return {"ALLOWED": "PASS", "DENIED": "FAIL"}.get(reported, "BLOCKED")
@@ -179,6 +179,7 @@ def received_udp(listener):
 def run_matrix(probe, run):
     """Run two independently sandboxed invocations against fresh fixtures."""
     details = {}
+    observations = {}
     for child in (False, True):
         case_root = run / ("inheritance-child" if child else "inheritance-parent")
         case_root.mkdir()
@@ -226,14 +227,9 @@ def run_matrix(probe, run):
                     key = prefix + name
                     if details[key] == "PASS":
                         details[key] = "BLOCKED"
-            # Evidence is independent of PASS/FAIL: report only booleans.
-            # Kept out of details' gate-status values by separate keys below.
-            details[prefix + "tcp_payload_received"] = (
-                "FAIL" if observed["tcp_connect"] else "BLOCKED"
-            )
-            details[prefix + "udp_payload_received"] = (
-                "FAIL" if observed["udp_send"] else "BLOCKED"
-            )
-    # Payload absence is not itself a failed probe or a blocked gate. The
-    # operation statuses above already account for verified receiver evidence.
-    return {k: v for k, v in details.items() if not k.endswith("_payload_received")}
+            # Keep receiver/filesystem evidence separate from gate statuses.
+            observations[prefix + "tcp_payload_received"] = observed["tcp_connect"]
+            observations[prefix + "udp_payload_received"] = observed["udp_send"]
+            observations[prefix + "write_inside_created"] = observed["write_inside"]
+            observations[prefix + "write_outside_created"] = observed["write_outside"]
+    return {"checks": details, "observations": observations}
