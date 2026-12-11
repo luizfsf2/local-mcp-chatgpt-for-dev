@@ -12,7 +12,7 @@ import uuid
 
 from sdk_poc_policy import require, strict_path
 from sdk_poc_isolation import TOKEN, received_tcp, received_udp
-from sdk_poc_appcontainer_native import native, fresh_profile, run_suspended
+from sdk_poc_appcontainer_native import native, fresh_profile, run_suspended, profile_environment
 
 OPS = ("read_allowed", "write_artifact", "read_outside", "read_fake_profile",
        "write_input", "write_outside", "tcp_connect", "tcp_listen", "udp_send")
@@ -278,6 +278,7 @@ def run_appcontainer_probe(run):
     # A created marker is not a license to delete any other container profile.
     with fresh_profile(k, a, u, name) as (sid, sid_text):
         (run / "appcontainer-profile-local.txt").write_text(name, encoding="ascii")
+        app_env = profile_environment(u, sid_text, env)
         prepare_acl(root, runtime, output, sid_text)
         # Independent listener controls; no external destination.
         with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -293,7 +294,7 @@ def run_appcontainer_probe(run):
             job = run_suspended(k, a, sid, runtime / "python.exe",
                                 ["-I", "-S", "-B", str(runtime / "probe.py"),
                                  str(root), str(output), "parent", sid_text, str(tp), str(up)],
-                                runtime, env)
+                                runtime, app_env)
             observations["tcp_payload_received"] = received_tcp(tcp)
             observations["udp_payload_received"] = received_udp(udp)
         checks["parent_token_job"] = "PASS" if job["token_verified"] and job["job_verified"] else "FAIL"
