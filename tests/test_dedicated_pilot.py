@@ -103,6 +103,21 @@ class PilotTests(unittest.TestCase):
             self.assertFalse(result["session_blocked"])
             writer.assert_not_called()
 
+    def test_run_logs_trace_failure_without_raw_secret(self):
+        from herdr_bridge.core import BridgeError
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "assert_no_legacy_terminal", side_effect=BridgeError("private-secret")),
+              patch.object(pilot, "prepare_adapter") as prepare):
+            result = pilot.perform(self.agent, "check", launch=self.launch_mock)
+            self.assertEqual(result["code"], "HERDR_PREFLIGHT:HERDR_ERROR")
+            prepare.assert_not_called()
+        folder = self.agent.artifacts / "runs" / result["run_id"]
+        log = pilot.read_trace(folder)
+        self.assertIn("HERDR_PREFLIGHT", log)
+        self.assertIn("SUPERVISOR", log)
+        self.assertIn("HERDR_ERROR", log)
+        self.assertNotIn("private-secret", log)
+
     def test_diagnostic_step_preserves_known_policy_and_hides_raw_error(self):
         from herdr_bridge.dedicated_policy import GateError
         for exc, expected in (
