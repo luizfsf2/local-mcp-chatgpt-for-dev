@@ -40,7 +40,7 @@ ISOLATION_CASES = {"isolation", "isolation_inheritance"}
 CASES = (
     "transport", "config", "inference", "resume", "human", "cancel",
     "generation_timeout", "idle_crash", "concurrency", "recovery",
-    "active_crash", "crash_recovery", "watchdog", "isolation_inheritance", "isolation",
+    "process_job", "active_crash", "crash_recovery", "watchdog", "isolation_inheritance", "isolation",
 )
 CASES_WITH_FIXTURE = {"resume", "human", "idle_crash", "concurrency", "recovery"}
 
@@ -487,6 +487,11 @@ def isolation(env, run):
     return details
 
 
+def process_job(env):
+    from sdk_poc_windows_job import run_job_probe
+    return run_job_probe(env, ROOT)
+
+
 def worker(case, run):
     # Internal entry point. All live work still needs the explicit parent opt-in.
     require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
@@ -514,6 +519,7 @@ def worker(case, run):
         "active_crash": lambda: active_crash(env, run),
         "crash_recovery": lambda: crash_recovery(env, run, "crash"),
         "watchdog": lambda: watchdog(env, run),
+        "process_job": lambda: process_job(env),
         "isolation": lambda: isolation(env, run),
         "isolation_inheritance": lambda: isolation_inheritance(env, run),
     }
@@ -653,14 +659,15 @@ def supervise(case, run, env, deadline=DEADLINE):
 def build_plan(args):
     requested = list(args.case) if args.case else (["transport", "config"] + (
         ["inference", "resume", "cancel", "generation_timeout", "idle_crash",
-         "concurrency", "recovery", "active_crash", "crash_recovery", "watchdog"]
+         "concurrency", "recovery", "process_job", "active_crash", "crash_recovery", "watchdog"]
         if args.allow_inference else []))
     if args.human and "human" not in requested:
         requested.append("human")
     if args.allow_isolation and not any(c in ISOLATION_CASES for c in requested):
         requested.append("isolation")
-    require(not args.recover_thread or requested == ["crash_recovery"],
-            "RECOVERY_SELECTION_INVALID")
+    require(not args.recover_thread or (
+        "crash_recovery" in requested and set(requested) <= {"crash_recovery", "process_job"}
+    ), "RECOVERY_SELECTION_INVALID")
     require(not any(c in LIVE or c in CASES_WITH_FIXTURE or c == "human"
                     for c in requested) or args.allow_inference, "INFERENCE_OPT_IN_REQUIRED")
     require("human" not in requested or args.human, "HUMAN_OPT_IN_REQUIRED")
