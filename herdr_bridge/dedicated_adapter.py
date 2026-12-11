@@ -15,7 +15,7 @@ from .dedicated_registry import canonical_directory, require, RegistryError
 from .dedicated_profiles import selected_profile
 from .dedicated_policy import (
     VERSION, FLAGS, POLICIES, child_env, cli_flags, verify_cli_flags, verify_config, verify_account,
-    strict_path,
+    strict_path, GateError, exception_code,
 )
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -29,6 +29,39 @@ ORIGINS = {
 }
 MAX_PROMPT = 16000
 MAX_RESPONSE = 128000
+
+
+@contextmanager
+def diagnostic_step(step):
+    """Expose a fixed stage and exception category, never the raw message."""
+    try:
+        yield
+    except (RegistryError, GateError):
+        raise
+    except Exception as exc:
+        category = exception_code(exc)
+        if isinstance(exc, metadata.PackageNotFoundError):
+            category = "SDK_PACKAGE_MISSING"
+        elif isinstance(exc, ImportError):
+            category = "IMPORT_FAILED"
+        elif isinstance(exc, tomllib.TOMLDecodeError):
+            category = "INVALID_TOML"
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            category = "COMMAND_TIMEOUT"
+        elif isinstance(exc, FileNotFoundError):
+            category = "FILE_NOT_FOUND"
+        elif isinstance(exc, PermissionError):
+            category = "PERMISSION_DENIED"
+        elif isinstance(exc, OSError):
+            category = "OS_ERROR"
+        elif category == "UNEXPECTED_ERROR":
+            if type(exc).__name__ == "BridgeError":
+                category = "HERDR_ERROR"
+            elif type(exc).__name__ == "ValidationError":
+                category = "SDK_VALIDATION_ERROR"
+            elif isinstance(exc, (TypeError, AttributeError, KeyError, ValueError)):
+                category = type(exc).__name__.upper()
+        raise RegistryError(f"{step}:{category}") from None
 
 
 def native_id(value):
@@ -120,23 +153,28 @@ def check_profile_config(data):
 
 def local_preflight(agent):
     require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
-    selected_profile(agent.profile)
+    with diagnostic_step("PROFILE_DISCOVERY"):
+        selected_profile(agent.profile)
     # Never inherit API credentials, other CODEX_HOME, git injection variables.
     env = child_env(os.environ, agent.profile)
-    git, codex = resolve_binaries()
-    git_identity(agent, git, env)
-    config_path = agent.profile / "config.toml"
-    if config_path.exists() or config_path.is_symlink():
-        config_path = strict_path(config_path)
-        require(config_path.is_file() and config_path.stat().st_size <= 65536,
-                "PILOT_CONFIG_INVALID")
-        with config_path.open("rb") as handle:
-            check_profile_config(tomllib.load(handle))
-    require(fixed_command(codex, ["--version"], agent.worktree, env)
-            == "codex-cli " + VERSION, "CLI_VERSION_MISMATCH")
-    flags = cli_flags(fixed_command(codex, [*override_arguments(), "features", "list"],
-                                   agent.worktree, env))
-    verify_cli_flags(flags)
+    with diagnostic_step("SDK_BINARIES"):
+        git, codex = resolve_binaries()
+    with diagnostic_step("GIT_IDENTITY"):
+        git_identity(agent, git, env)
+    with diagnostic_step("PROFILE_CONFIG"):
+        config_path = agent.profile / "config.toml"
+        if config_path.exists() or config_path.is_symlink():
+            config_path = strict_path(config_path)
+            require(config_path.is_file() and config_path.stat().st_size <= 65536,
+                    "PILOT_CONFIG_INVALID")
+            with config_path.open("rb") as handle:
+                check_profile_config(tomllib.load(handle))
+    with diagnostic_step("CLI_POLICY"):
+        require(fixed_command(codex, ["--version"], agent.worktree, env)
+                == "codex-cli " + VERSION, "CLI_VERSION_MISMATCH")
+        flags = cli_flags(fixed_command(codex, [*override_arguments(), "features", "list"],
+                                       agent.worktree, env))
+        verify_cli_flags(flags)
     return codex, env, flags
 
 
@@ -146,24 +184,30 @@ def dump(value):
 
 def prepare_adapter(agent, thread_id=None):
     """Read-only preflight; no writer or model turn acquired."""
-    from openai_codex import CodexConfig
-    from openai_codex.client import CodexClient
-    from openai_codex.generated.v2_all import ConfigReadResponse
+    with diagnostic_step("SDK_IMPORT"):
+        from openai_codex import CodexConfig
+        from openai_codex.client import CodexClient
+        from openai_codex.generated.v2_all import ConfigReadResponse
 
     codex, env, flags = local_preflight(agent)
-    config = CodexConfig(codex_bin=str(codex), cwd=str(agent.worktree), env=env,
-                         config_overrides=pilot_overrides())
-    rpc = CodexClient(config)
+    with diagnostic_step("SDK_CLIENT"):
+        config = CodexConfig(codex_bin=str(codex), cwd=str(agent.worktree), env=env,
+                             config_overrides=pilot_overrides())
+        rpc = CodexClient(config)
     try:
-        rpc.start()
-        rpc.initialize()
-        verify_account(dump(rpc.account_read({"refreshToken": False})))
-        response = rpc.request("config/read",
+        with diagnostic_step("SDK_START"):
+            rpc.start()
+        with diagnostic_step("SDK_INITIALIZE"):
+            rpc.initialize()
+        with diagnostic_step("SDK_ACCOUNT"):
+            verify_account(dump(rpc.account_read({"refreshToken": False})))
+        with diagnostic_step("SDK_CONFIG"):
+            response = rpc.request("config/read",
                                {"includeLayers": False, "cwd": str(agent.worktree)},
                                response_model=ConfigReadResponse)
-        effective = dump(response)["config"]
-        verify_config(effective, effective=True, cli=flags)
-        require(effective.get("model_provider") == "openai", "PILOT_MODEL_PROVIDER_UNKNOWN")
+            effective = dump(response)["config"]
+            verify_config(effective, effective=True, cli=flags)
+            require(effective.get("model_provider") == "openai", "PILOT_MODEL_PROVIDER_UNKNOWN")
         if thread_id is not None:
             data = dump(rpc.thread_read(native_id(thread_id), include_turns=True))["thread"]
             require(data.get("id") == thread_id, "THREAD_ID_MISMATCH")
@@ -174,7 +218,8 @@ def prepare_adapter(agent, thread_id=None):
                     t.get("status") in {"completed", "failed", "interrupted"}
                     for t in turns), "THREAD_STATE_UNKNOWN")
     finally:
-        rpc.close()
+        with diagnostic_step("SDK_CLOSE"):
+            rpc.close()
 
     return config
 
