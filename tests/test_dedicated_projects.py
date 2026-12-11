@@ -86,6 +86,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(agent.branch, "refactor/pilot-main")
         self.assertFalse(agent.enabled)
 
+    def test_operator_ssh_alias_accepted(self):
+        url = "git@github.com-luizfsf2:luizfsf2/local-mcp-chatgpt-for-dev.git"
+        self.git_run(self.repo, "remote", "set-url", "origin", url)
+        updated = self.adopt()
+        self.assertFalse(projects.registry_view(updated).agents["herdr_phase"].enabled)
+        self.assertEqual(self.git_run(self.repo, "config", "--local", "--get",
+                                     "remote.origin.url"), url)
+
+    def test_ssh_alias_lookalikes_and_other_repositories_rejected(self):
+        for url in (
+            "git@github.com-luizfsf2.example.invalid:luizfsf2/local-mcp-chatgpt-for-dev.git",
+            "git@github.com-luizfsf2:someone/local-mcp-chatgpt-for-dev.git",
+            "git@github.com-luizfsf2:luizfsf2/other.git",
+        ):
+            with self.subTest(url=url):
+                self.git_run(self.repo, "remote", "set-url", "origin", url)
+                with self.assertRaisesRegex(RegistryError, "GIT_ORIGIN_NOT_AUTHORIZED"):
+                    self.adopt()
+                self.assertFalse(projects.artifacts_root("herdr_phase").exists())
+
     def test_main_checkout_on_primary_branch_rejected(self):
         self.data["projects"]["herdr_phase"]["path"] = str(self.repo)
         with self.assertRaisesRegex(RegistryError, "REGISTRY_BRANCH_INVALID_OR_SHARED"):
