@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import replace
 import json
 import os
@@ -18,6 +19,7 @@ from .dedicated_session import SessionStore, identity
 from .dedicated_profiles import discover_profiles
 from .dedicated_projects import registered_project, assert_no_legacy_terminal
 from .dedicated_supervisor import run_worker
+from .dedicated_trace import trace_file, event, read_trace, exception_facts
 from .dedicated_policy import GateError, exception_code, strict_path
 
 REGISTRY = REPOSITORY / "dedicated-agents.json"
@@ -67,12 +69,15 @@ def worker_entry(argv):
     agent_id, run_id, mode = argv
     stage = "preflight"
     folder = None
+    trace = ExitStack()
     try:
         require(mode in {"check", "run"}, "PILOT_MODE_INVALID")
         agent = registered(agent_id, mode)
         store = SessionStore(agent)
         thread_id = store.claimed_thread(run_id)
         folder = run_directory(agent, run_id)
+        trace.enter_context(trace_file(folder, "worker"))
+        event("WORKER", "start", has_thread=thread_id is not None)
         request = read_json(folder / "request.json")
         require(isinstance(request, dict) and set(request) == {
             "identity", "mode", "allow_inference", "message"},
@@ -100,10 +105,12 @@ def worker_entry(argv):
                 response = execute_turn(thread, restrictions, message)
             with (folder / "response.txt").open("x", encoding="utf-8") as f:
                 f.write(response)
+        event("WORKER", "pass")
         write_json(folder / "result.json", {"status": "PASS", "stage": stage,
                                             "code": "PILOT_FINISHED"})
         return 0
     except Exception as exc:
+        event("WORKER", "fail", code=safe_code(exc), **exception_facts(exc))
         if folder is not None:
             try:
                 write_json(folder / "result.json", {"status": "FAIL", "stage": stage,
@@ -111,6 +118,8 @@ def worker_entry(argv):
             except Exception:
                 pass
         return 1
+    finally:
+        trace.close()
 
 
 def perform(agent, mode, message=None, *, allow_inference=False, launch=run_worker):
@@ -127,11 +136,16 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
     folder = run_directory(agent, run_id, create=True)
     store.claim(run_id)
     blocked = True
+    trace = ExitStack()
     try:
+        trace.enter_context(trace_file(folder, "parent"))
+        event("PILOT", "start", inference=allow_inference)
+        event("SUPERVISOR", "start")
         write_json(folder / "request.json", {"identity": identity(agent),
                                              "mode": mode, "allow_inference": allow_inference,
                                              "message": message})
         exit_code = launch(agent, run_id, mode)
+        event("SUPERVISOR", "exit", returncode=exit_code)
         result = read_json(folder / "result.json")
         require(isinstance(result, dict) and set(result) == {"status", "stage", "code"}
                 and result["status"] in {"PASS", "FAIL"}
@@ -151,8 +165,14 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
             # Only a reported preflight failure from a fully reaped worker is
             # retryable. An unknown outcome or writer error blocks the session.
             blocked = result["stage"] != "preflight"
+        event("PILOT", "pass" if result["status"] == "PASS" else "fail",
+              code=result["code"], blocked=blocked)
         return {**result, "run_id": run_id, "session_blocked": blocked}
+    except Exception as exc:
+        event("PILOT", "fail", code=safe_code(exc), **exception_facts(exc))
+        raise
     finally:
+        trace.close()
         # Do not leave the request containing the prompt on disk after a
         # normal parent return. A hard crash can still leave local state.
         request = folder / "request.json"
@@ -163,11 +183,12 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("profiles", "status", "check", "run"))
+    parser.add_argument("mode", choices=("profiles", "status", "check", "run", "logs"))
     parser.add_argument("agent", nargs="?")
     parser.add_argument("--allow-inference", action="store_true")
     parser.add_argument("--message")
     parser.add_argument("--canary", action="store_true")
+    parser.add_argument("--run-id")
     args = parser.parse_args(argv)
     try:
         require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")),
@@ -184,6 +205,11 @@ def main(argv=None):
                 for p in discover_profiles()]}, ensure_ascii=True))
             return 0
         require(args.agent is not None, "AGENT_UNKNOWN")
+        require((args.mode == "logs") == (args.run_id is not None), "PILOT_REQUEST_INVALID")
+        if args.mode == "logs":
+            agent = registered(args.agent, "status")
+            print(read_trace(run_directory(agent, args.run_id)))
+            return 0
         agent = registered(args.agent, args.mode)
         if args.mode == "status":
             result = {"status": "PASS", **SessionStore(agent).status()}
