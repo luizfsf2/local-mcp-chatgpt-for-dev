@@ -107,10 +107,9 @@ def dump(value):
     return value.model_dump(mode="json", by_alias=True)
 
 
-@contextmanager
-def open_adapter(agent, thread_id=None):
-    """Preflight using the pinned app-server; acquire exact writer only."""
-    from openai_codex import Codex, CodexConfig, ApprovalMode, Sandbox
+def prepare_adapter(agent, thread_id=None):
+    """Read-only preflight; no writer or model turn acquired."""
+    from openai_codex import CodexConfig
     from openai_codex.client import CodexClient
     from openai_codex.generated.v2_all import ConfigReadResponse
 
@@ -137,6 +136,13 @@ def open_adapter(agent, thread_id=None):
     finally:
         rpc.close()
 
+    return config
+
+
+@contextmanager
+def open_writer(agent, config, thread_id=None):
+    """Acquire the exact writer only after successful preflight."""
+    from openai_codex import Codex, ApprovalMode, Sandbox
     restrictions = {"approval_mode": ApprovalMode.deny_all, "sandbox": Sandbox.read_only}
     with Codex(config) as client:
         verify_account(dump(client.account(refresh_token=False)))
