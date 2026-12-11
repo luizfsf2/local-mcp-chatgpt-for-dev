@@ -65,3 +65,11 @@ Substituir o marcador de ID na última linha. Não usar ID de produção ou conv
 
 ## Diagnóstico de configuração
 A verificação local do TOML rejeita flags explicitamente habilitadas ou malformadas. Uma flag omitida no TOML da PoC não é tratada como false: a CLI da versão fixada precisa confirmar todas as 16 como false antes de abrir o app-server, e a leitura efetiva do SDK é obrigatória antes de qualquer turno. A exceção documentada de network_proxy=null permanece condicionada à confirmação da CLI. Erros indicam a camada (TOML, CLI ou SDK) e o nome da flag, sem expor valores arbitrários ou credenciais. Isso não modifica o perfil nem desativa atualizações. A exigência de provisionamento explícito para produção permanece.
+
+## P08.2 — Diagnóstico de herança do sandbox
+Após P08 reprovar rede loopback e criação de subprocessos, foi acrescentado o caso independente `isolation_inheritance`. Executar sem repetir o P08 original nem iniciar inferência:
+
+```powershell
+.\.venv-codex-poc\Scripts\python.exe scripts/sdk_poc.py --case isolation_inheritance --allow-isolation
+```
+O caso compara dois processos sandboxed: execução direta e execução por um filho Python normal. Cada um recebe fixtures próprias e verifica leitura permitida, leitura fora da raiz sintética, escrita interna/externa, conexão TCP com envio de canário, bind/listen TCP em loopback e envio UDP. O harness confirma previamente que os arquivos e listeners sintéticos funcionam, verifica recebimento de bytes e criação de arquivos independentemente do retorno do processo, e só reporta estados conhecidos e booleanos. Qualquer operação proibida permitida é FAIL; erro desconhecido ou resultado incompleto é BLOCKED. A criação permitida de filho permanece FAIL pelo critério original; a herança é informação adicional para decidir a arquitetura, não alteração do gate. Nenhuma conexão com a internet, credencial, arquivo real externo, elevação, mudança de configuração ou comando arbitrário. O resultado limita-se ao sandbox e aos caminhos de teste, sem inferir alcance externo da rede. O novo caso deve ser selecionado explicitamente; o P08 original continua disponível. O CI não executa o runtime nem abre sockets: valida parser, classificação e seleção do caso com dados sintéticos.
