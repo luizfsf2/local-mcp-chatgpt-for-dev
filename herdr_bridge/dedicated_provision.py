@@ -88,8 +88,12 @@ def git_read(git, source, profile, *args):
                          child_env(os.environ, profile))
 
 
-def make_plan(source, base_branch, identifier, profile, *, repository=REPOSITORY):
+def require_windows():
     require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
+
+
+def make_plan(source, base_branch, identifier, profile, *, repository=REPOSITORY):
+    require_windows()
     require(isinstance(identifier, str) and AGENT_ID.fullmatch(identifier),
             "REGISTRY_AGENT_ID")
     source = canonical_directory(str(source))
@@ -120,7 +124,8 @@ def make_plan(source, base_branch, identifier, profile, *, repository=REPOSITORY
     # Sibling of the checkout containing the pilot code, not inside any
     # source worktree. Only derived paths, no arbitrary destinations.
     worktree = repository.parent / "agents" / identifier
-    artifacts = (Path(os.environ["LOCALAPPDATA"]) / "HerdrAgentBridge" /
+    local = canonical_directory(os.environ["LOCALAPPDATA"])
+    artifacts = (local / "HerdrAgentBridge" /
                  "artifacts" / identifier)
     return Plan(identifier, source, base_branch, commit, "agents/" + identifier,
                 worktree, profile, artifacts, git)
@@ -149,7 +154,7 @@ def ensure_parent(path):
 
 
 def provision(plan, *, path=REGISTRY, repository=REPOSITORY):
-    require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
+    require_windows()
     with registry_lock(path):
         data = registry_data(path)
         current = make_plan(plan.source, plan.base_branch, plan.agent_id,
@@ -175,7 +180,8 @@ def provision(plan, *, path=REGISTRY, repository=REPOSITORY):
             old = Path(row["profile"])
             require(old == plan.profile or not overlaps(old, plan.profile),
                     "REGISTRY_PATH_OVERLAP")
-        require(not overlaps(plan.worktree, plan.artifacts)
+        require(not overlaps(plan.worktree, repository) and not overlaps(plan.artifacts, repository)
+                and not overlaps(plan.worktree, plan.artifacts)
                 and not overlaps(plan.profile, plan.worktree)
                 and not overlaps(plan.profile, plan.artifacts)
                 and not overlaps(plan.worktree, plan.source)
@@ -183,6 +189,10 @@ def provision(plan, *, path=REGISTRY, repository=REPOSITORY):
                 "REGISTRY_PATH_OVERLAP")
         absent(plan.worktree)
         absent(plan.artifacts)
+        # Also reject existing branches before creating any directories.
+        refs = git_read(plan.git, plan.source, plan.profile, "for-each-ref",
+                        "--format=%(refname)", "refs/heads/" + plan.branch)
+        require(not refs, "PROVISION_BRANCH_EXISTS")
         ensure_parent(plan.worktree.parent)
         ensure_parent(plan.artifacts.parent)
         # Branch creation without -B is fail-closed when the ref exists.
@@ -204,7 +214,7 @@ def validate_and_enable(agent_id, *, path=REGISTRY, check=perform):
 
     The disabled registry entry is readable by check mode only, never run.
     """
-    require(os.name == "nt", "PILOT_WINDOWS_REQUIRED")
+    require_windows()
     with registry_lock(path):
         data = registry_data(path)
         registry = parse_registry(data)
