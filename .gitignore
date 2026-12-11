@@ -12,3 +12,7 @@ build/
 dist/
 
 *.launch.lock
+
+# Local SDK PoC environment and private fixture state
+.venv-codex-poc/
+.poc-sdk-runs/
