@@ -34,6 +34,8 @@ RUNS = ROOT / ".poc-sdk-runs"
 DEADLINE = 90
 LIVE = {"inference", "resume", "human_verify", "cancel", "generation_timeout",
         "recovery", "active_crash"}
+WORKER_INFERENCE = "HERDR_POC_ALLOW_INFERENCE"
+WORKER_ISOLATION = "HERDR_POC_ALLOW_ISOLATION"
 CASES = (
     "transport", "config", "inference", "resume", "human", "cancel",
     "generation_timeout", "idle_crash", "concurrency", "recovery",
@@ -410,7 +412,8 @@ def isolation(env, run):
                 "cwd": str(allowed), "timeoutMs": 5000,
                 "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
             }).model_dump(mode="json", by_alias=True, exclude_none=True)
-            require(params.get("sandboxPolicy", {}).get("type") == "readOnly",
+            require(params.get("sandboxPolicy", {}).get("type") == "readOnly"
+                    and params["sandboxPolicy"].get("networkAccess") is False,
                     "SANDBOX_RPC_UNVERIFIED")
             response = dump_model(client.request(
                 "command/exec", params, response_model=CommandExecResponse))
@@ -470,6 +473,11 @@ def isolation(env, run):
 
 def worker(case, run):
     # Internal entry point. All live work still needs the explicit parent opt-in.
+    require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
+    require(case not in LIVE or os.environ.get(WORKER_INFERENCE) == "1",
+            "INFERENCE_OPT_IN_REQUIRED")
+    require(case != "isolation" or os.environ.get(WORKER_ISOLATION) == "1",
+            "ISOLATION_OPT_IN_REQUIRED")
     env = child_env(os.environ, profile())
     version_preflight(env)
     if case not in {"transport", "config"}:
@@ -531,15 +539,20 @@ def supervise(case, run, env, deadline=DEADLINE):
     owner = psutil.Process(child.pid)
     owned = {owner.pid: owner.create_time()}
     timed_out = False
+    observation_failed = False
 
     def snapshot():
+        nonlocal observation_failed
         try:
             for proc in owner.children(recursive=True):
                 owned[proc.pid] = proc.create_time()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             pass
+        except psutil.AccessDenied:
+            observation_failed = True
 
     def alive(include_worker=True):
+        nonlocal observation_failed
         processes = []
         for pid, created in owned.items():
             if pid == child.pid and not include_worker:
@@ -550,6 +563,8 @@ def supervise(case, run, env, deadline=DEADLINE):
                     processes.append(proc)
             except psutil.NoSuchProcess:
                 pass
+            except psutil.AccessDenied:
+                observation_failed = True
         return processes
 
     try:
@@ -580,6 +595,8 @@ def supervise(case, run, env, deadline=DEADLINE):
                 proc.kill()
             except psutil.NoSuchProcess:
                 pass
+            except psutil.AccessDenied:
+                observation_failed = True
         _, survivors = psutil.wait_procs(processes, timeout=5)
         try:
             child.wait(timeout=5)
@@ -590,6 +607,8 @@ def supervise(case, run, env, deadline=DEADLINE):
               "survivors": len(survivors), "timeout": timed_out}
     if survivors:
         report.update(status="FAIL", code="PROCESS_SURVIVORS")
+    elif observation_failed:
+        report.update(status="FAIL", code="PROCESS_OBSERVATION_INCOMPLETE")
     elif case == "watchdog":
         ok = timed_out and (run / "watchdog.ready").exists() and len(owned) > 1
         report.update(status="PASS" if ok else "FAIL", code="WATCHDOG_PROBE")
@@ -610,22 +629,8 @@ def supervise(case, run, env, deadline=DEADLINE):
     return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", choices=CASES,
-                        help="Select individual cases; dependencies use a fresh synthetic fixture.")
-    parser.add_argument("--allow-inference", action="store_true")
-    parser.add_argument("--allow-isolation", action="store_true")
-    parser.add_argument("--human", action="store_true",
-                        help="Run interactive CLI handoff (operator must type the fixed canary).")
-    parser.add_argument("--recover-thread", help="Explicit disposable thread ID for crash-recovery only.")
-    args = parser.parse_args()
-    home = profile()
-    env = child_env(os.environ, home)
-    version_preflight(env)
-    # Never run locally authenticated tests via public CI.
-    require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
-    requested = args.case or (["transport", "config"] + (
+def build_plan(args):
+    requested = list(args.case) if args.case else (["transport", "config"] + (
         ["inference", "resume", "cancel", "generation_timeout", "idle_crash",
          "concurrency", "recovery", "active_crash", "crash_recovery", "watchdog"]
         if args.allow_inference else []))
@@ -653,6 +658,25 @@ def main():
     order = [c for c in CASES if c in needed]
     if "idle_crash" in order:
         order.insert(order.index("idle_crash") + 1, "idle_recovery")
+    return order
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", action="append", choices=CASES,
+                        help="Select individual cases; dependencies use a fresh synthetic fixture.")
+    parser.add_argument("--allow-inference", action="store_true")
+    parser.add_argument("--allow-isolation", action="store_true")
+    parser.add_argument("--human", action="store_true",
+                        help="Run interactive CLI handoff (operator must type the fixed canary).")
+    parser.add_argument("--recover-thread", help="Explicit disposable thread ID for crash-recovery only.")
+    args = parser.parse_args()
+    home = profile()
+    env = child_env(os.environ, home)
+    version_preflight(env)
+    # Never run locally authenticated tests via public CI.
+    require(not any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS")), "CI_LIVE_FORBIDDEN")
+    order = build_plan(args)
     if RUNS.exists():
         strict_path(RUNS)
     else:
@@ -681,7 +705,13 @@ def main():
                 report({"case": "human", "status": "FAIL", "code": "HUMAN_CLI_EXIT"})
                 break
             case = "human_verify"
-        outcome = supervise(case, run, env, deadline=20 if case == "watchdog" else DEADLINE)
+        worker_env = dict(env)
+        if args.allow_inference:
+            worker_env[WORKER_INFERENCE] = "1"
+        if args.allow_isolation:
+            worker_env[WORKER_ISOLATION] = "1"
+        outcome = supervise(case, run, worker_env,
+                            deadline=30 if case == "watchdog" else DEADLINE)
         report(outcome)
         if outcome["status"] != "PASS":
             break
