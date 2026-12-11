@@ -1,0 +1,119 @@
+import copy
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from herdr_bridge import dedicated_projects as projects
+from herdr_bridge.core import Bridge, BridgeError
+from herdr_bridge.dedicated_registry import RegistryError
+from herdr_bridge.profiles import profile_command
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.worktree = self.root / "phase-02"
+        self.profile = self.root / ".codex-existing"
+        self.profile.mkdir()
+        local = self.root / "local"
+        local.mkdir()
+        self.git = shutil.which("git")
+        if not self.git:
+            self.skipTest("Git required")
+        self.git_run(self.repo, "init", "-b", "dev")
+        self.git_run(self.repo, "config", "user.name", "Fixture")
+        self.git_run(self.repo, "config", "user.email", "fixture@example.invalid")
+        self.git_run(self.repo, "remote", "add", "origin",
+                     "https://github.com/luizfsf2/local-mcp-chatgpt-for-dev.git")
+        (self.repo / "README.md").write_text("fixture\n")
+        self.git_run(self.repo, "add", "README.md")
+        self.git_run(self.repo, "commit", "-m", "fixture")
+        self.git_run(self.repo, "worktree", "add", "-b", "refactor/v0.5-phase-02",
+                     str(self.worktree))
+        self.data = {"projects": {"herdr_phase": {
+            "path": str(self.worktree), "agents": ["codex"],
+            "agent_commands": {"codex": profile_command("codex", self.profile)}
+        }}, "allow_launch": True, "allow_send": True}
+        self.path = self.root / "config.json"
+        for patcher in (patch.dict(os.environ, {"LOCALAPPDATA": str(local)}),
+                        patch.object(projects, "selected_profile", return_value=self.profile)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def git_run(self, cwd, *args):
+        return subprocess.run([self.git, *args], cwd=cwd, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def adopt(self):
+        return projects.adopt_project(self.data, "herdr_phase", self.profile,
+                                      repository=self.repo)
+
+    def save(self, data):
+        import json
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_adopt_existing_worktree_without_git_mutation(self):
+        before = copy.deepcopy(self.data)
+        (self.worktree / "README.md").write_text("dirty\n")
+        refs = self.git_run(self.repo, "worktree", "list", "--porcelain")
+        branches = self.git_run(self.repo, "branch", "--list")
+        updated = self.adopt()
+        self.assertEqual(self.data, before)
+        self.assertEqual(updated["projects"]["herdr_phase"]["agent_commands"],
+                         before["projects"]["herdr_phase"]["agent_commands"])
+        self.assertEqual(self.git_run(self.repo, "worktree", "list", "--porcelain"), refs)
+        self.assertEqual(self.git_run(self.repo, "branch", "--list"), branches)
+        self.assertEqual((self.worktree / "README.md").read_text(), "dirty\n")
+        agent = projects.registry_view(updated).agents["herdr_phase"]
+        self.assertEqual(agent.worktree, self.worktree)
+        self.assertFalse(agent.enabled)
+        self.assertTrue(agent.artifacts.is_dir())
+
+    def test_disabled_allows_check_not_run(self):
+        updated = self.adopt()
+        self.save(updated)
+        self.assertTrue(projects.registered_project("herdr_phase", "check", path=self.path).enabled)
+        with self.assertRaisesRegex(RegistryError, "PILOT_DISABLED"):
+            projects.registered_project("herdr_phase", "run", path=self.path)
+        updated["projects"]["herdr_phase"]["sdk"]["enabled"] = True
+        self.save(updated)
+        self.assertTrue(projects.registered_project("herdr_phase", "run", path=self.path).enabled)
+
+    def test_existing_artifacts_not_adopted(self):
+        target = projects.artifacts_root("herdr_phase")
+        target.mkdir(parents=True)
+        marker = target / "keep.txt"
+        marker.write_text("preserve")
+        with self.assertRaisesRegex(RegistryError, "PILOT_ARTIFACTS_ALREADY_EXIST"):
+            self.adopt()
+        self.assertEqual(marker.read_text(), "preserve")
+
+    def test_legacy_terminal_gate(self):
+        updated = self.adopt()
+        agent = projects.registry_view(updated).agents["herdr_phase"]
+        self.save(updated)
+        with patch.object(Bridge, "_ls", return_value=[
+            {"address": "t1", "state": "live", "cwd": str(self.worktree)}]):
+            with self.assertRaisesRegex(RegistryError, "PILOT_HERDR_WORKTREE_BUSY"):
+                projects.assert_no_legacy_terminal(agent, self.path)
+        with patch.object(Bridge, "_ls", return_value=[
+            {"address": "t1", "state": "finished", "cwd": str(self.worktree)}]):
+            projects.assert_no_legacy_terminal(agent, self.path)
+
+    def test_enabled_project_blocks_legacy_launch_including_alias(self):
+        updated = self.adopt()
+        updated["projects"]["herdr_phase"]["sdk"]["enabled"] = True
+        updated["projects"]["alias"] = {"path": str(self.worktree), "agents": ["codex"]}
+        self.save(updated)
+        bridge = Bridge(self.path, runner=lambda *args: self.fail("must not call hc"))
+        for name in ("herdr_phase", "alias"):
+            with self.assertRaisesRegex(BridgeError, "reservado ao piloto SDK"):
+                bridge.start_agent(name, "codex")
