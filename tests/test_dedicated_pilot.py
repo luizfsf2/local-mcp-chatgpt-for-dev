@@ -1,0 +1,142 @@
+import json
+import tempfile
+import unittest
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import uuid
+
+from herdr_bridge import dedicated_pilot as pilot, dedicated_adapter as adapter
+from herdr_bridge.dedicated_registry import DedicatedAgent, RegistryError
+from herdr_bridge.dedicated_session import SessionStore
+from herdr_bridge.dedicated_supervisor import BOOT
+
+
+class PilotTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        paths = [root / name for name in ("worktree", "profile", "artifacts")]
+        for path in paths:
+            path.mkdir()
+        self.agent = DedicatedAgent("pilot", paths[0], "pilot/herdr", paths[1],
+                                    paths[2], frozenset({"task"}), True)
+        self.thread_id = str(uuid.uuid4())
+
+    def test_durable_claim_blocks_second_owner(self):
+        store = SessionStore(self.agent)
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        self.assertIsNone(store.claim(first))
+        with self.assertRaisesRegex(RegistryError, "SESSION_NOT_AVAILABLE"):
+            SessionStore(self.agent).claim(second)
+        with self.assertRaisesRegex(RegistryError, "SESSION_OWNER_MISMATCH"):
+            store.remember_thread(second, self.thread_id)
+        store.remember_thread(first, self.thread_id)
+        store.finish(first, blocked=False)
+        self.assertEqual(SessionStore(self.agent).claim(second), self.thread_id)
+
+    def test_registry_identity_changes_block_resume(self):
+        SessionStore(self.agent).status()
+        changed = replace(self.agent, branch="pilot/other")
+        with self.assertRaisesRegex(RegistryError, "SESSION_IDENTITY_CHANGED"):
+            SessionStore(changed).status()
+
+    def test_unknown_outcome_blocks(self):
+        def fail(*args):
+            raise TimeoutError()
+        with self.assertRaises(TimeoutError):
+            pilot.perform(self.agent, "run", "test", allow_inference=True, launch=fail)
+        self.assertEqual(SessionStore(self.agent).status()["phase"], "blocked")
+        with self.assertRaisesRegex(RegistryError, "SESSION_NOT_AVAILABLE"):
+            pilot.perform(self.agent, "check", launch=fail)
+
+    def test_no_opt_in_means_no_worker(self):
+        with self.assertRaisesRegex(RegistryError, "INFERENCE_OPT_IN_REQUIRED"):
+            pilot.perform(self.agent, "run", "test", launch=self.fail)
+
+    def launch_mock(self, agent, run_id, mode):
+        return pilot.worker_entry([agent.agent_id, run_id, mode])
+
+    def test_check_never_acquires_writer(self):
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter", return_value=object()) as preflight,
+              patch.object(pilot, "open_writer") as writer):
+            result = pilot.perform(self.agent, "check", launch=self.launch_mock)
+            self.assertEqual(result["status"], "PASS")
+            preflight.assert_called_once_with(self.agent, None)
+            writer.assert_not_called()
+            self.assertFalse(SessionStore(self.agent).status()["has_thread"])
+
+    def test_preflight_failure_retryable_after_clean_exit(self):
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter", side_effect=RegistryError("GIT_BRANCH_MISMATCH")),
+              patch.object(pilot, "open_writer") as writer):
+            result = pilot.perform(self.agent, "run", "test", allow_inference=True,
+                                   launch=self.launch_mock)
+            self.assertEqual(result["code"], "GIT_BRANCH_MISMATCH")
+            self.assertFalse(result["session_blocked"])
+            writer.assert_not_called()
+
+    def test_new_then_exact_resume_and_artifact(self):
+        acquired = []
+
+        @contextmanager
+        def writer(agent, config, thread_id):
+            acquired.append(thread_id)
+            yield SimpleNamespace(id=self.thread_id), {}
+
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter", return_value=object()),
+              patch.object(pilot, "open_writer", side_effect=writer),
+              patch.object(pilot, "execute_turn", return_value="result")):
+            for _ in range(2):
+                result = pilot.perform(self.agent, "run", "test", allow_inference=True,
+                                       launch=self.launch_mock)
+                self.assertEqual(result["status"], "PASS")
+                folder = self.agent.artifacts / "runs" / result["run_id"]
+                self.assertEqual((folder / "response.txt").read_text(), "result")
+                self.assertFalse((folder / "request.json").exists())
+        self.assertEqual(acquired, [None, self.thread_id])
+        self.assertEqual(SessionStore(self.agent).status(), {"phase": "idle", "has_thread": True})
+
+    def test_writer_error_keeps_session_blocked(self):
+        @contextmanager
+        def writer(*args):
+            yield SimpleNamespace(id=self.thread_id), {}
+
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter", return_value=object()),
+              patch.object(pilot, "open_writer", side_effect=writer),
+              patch.object(pilot, "execute_turn", side_effect=RuntimeError("private"))):
+            result = pilot.perform(self.agent, "run", "test", allow_inference=True,
+                                   launch=self.launch_mock)
+        self.assertEqual(result["code"], "UNEXPECTED_ERROR")
+        self.assertTrue(result["session_blocked"])
+        self.assertTrue(SessionStore(self.agent).status()["has_thread"])
+
+    def test_git_identity_checks_common_repository_and_branch(self):
+        common = self.agent.artifacts
+        source = self.agent.profile
+        replies = [str(self.agent.worktree), str(common), str(common),
+                   self.agent.branch, next(iter(adapter.ORIGINS))]
+        with patch.object(adapter, "fixed_command", side_effect=replies):
+            self.assertEqual(adapter.git_identity(self.agent, "git", {}, source), common)
+        replies[2] = str(source)
+        with patch.object(adapter, "fixed_command", side_effect=replies):
+            with self.assertRaisesRegex(RegistryError, "GIT_REPOSITORY_MISMATCH"):
+                adapter.git_identity(self.agent, "git", {}, source)
+
+    def test_invalid_native_id(self):
+        for value in (None, "../other", "last"):
+            with self.assertRaises(RegistryError):
+                adapter.native_id(value)
+
+    def test_worker_bootstrap_compiles(self):
+        compile(BOOT, "<pilot-worker>", "exec")
+
+
+if __name__ == "__main__":
+    unittest.main()
