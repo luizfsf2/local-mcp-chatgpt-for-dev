@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -28,10 +29,18 @@ def safe_code(exc):
     return exception_code(exc)
 
 
-def registered(agent_id):
+def registered(agent_id, mode=None):
     strict_path(REGISTRY)
     require(REGISTRY.is_file(), "PILOT_REGISTRY_MISSING")
-    return load_registry(REGISTRY).resolve(agent_id, "task")
+    registry = load_registry(REGISTRY)
+    if mode == "check":
+        # Local no-turn preflight may inspect an explicitly selected disabled
+        # record. This never authorizes run mode or changes the registry.
+        require(agent_id in registry.agents, "AGENT_UNKNOWN")
+        agent = registry.agents[agent_id]
+        require("task" in agent.operations, "OPERATION_NOT_ALLOWED")
+        return replace(agent, enabled=True)
+    return registry.resolve(agent_id, "task")
 
 
 def run_directory(agent, run_id, *, create=False):
@@ -68,7 +77,7 @@ def worker_entry(argv):
     folder = None
     try:
         require(mode in {"check", "run"}, "PILOT_MODE_INVALID")
-        agent = registered(agent_id)
+        agent = registered(agent_id, mode)
         store = SessionStore(agent)
         thread_id = store.claimed_thread(run_id)
         folder = run_directory(agent, run_id)
@@ -178,7 +187,7 @@ def main(argv=None):
                 for p in discover_profiles()]}, ensure_ascii=True))
             return 0
         require(args.agent is not None, "AGENT_UNKNOWN")
-        agent = registered(args.agent)
+        agent = registered(args.agent, args.mode)
         if args.mode == "status":
             result = {"status": "PASS", **SessionStore(agent).status()}
         else:
