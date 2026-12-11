@@ -77,6 +77,21 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(agent.enabled)
         self.assertTrue(agent.artifacts.is_dir())
 
+    def test_adopt_main_checkout_on_dedicated_branch(self):
+        self.git_run(self.repo, "switch", "-c", "refactor/pilot-main")
+        self.data["projects"]["herdr_phase"]["path"] = str(self.repo)
+        updated = self.adopt()
+        agent = projects.registry_view(updated).agents["herdr_phase"]
+        self.assertEqual(agent.worktree, self.repo)
+        self.assertEqual(agent.branch, "refactor/pilot-main")
+        self.assertFalse(agent.enabled)
+
+    def test_main_checkout_on_primary_branch_rejected(self):
+        self.data["projects"]["herdr_phase"]["path"] = str(self.repo)
+        with self.assertRaisesRegex(RegistryError, "REGISTRY_BRANCH_INVALID_OR_SHARED"):
+            self.adopt()
+        self.assertFalse(projects.artifacts_root("herdr_phase").exists())
+
     def test_disabled_allows_check_not_run(self):
         updated = self.adopt()
         self.save(updated)
