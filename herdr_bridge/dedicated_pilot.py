@@ -13,6 +13,7 @@ from .dedicated_adapter import (
     REPOSITORY, MAX_PROMPT, native_id, prepare_adapter, open_writer, execute_turn,
 )
 from .dedicated_session import SessionStore, identity
+from .dedicated_profiles import discover_profiles
 from .dedicated_supervisor import run_worker
 from .dedicated_policy import GateError, exception_code, strict_path
 
@@ -156,8 +157,8 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("status", "check", "run"))
-    parser.add_argument("agent")
+    parser.add_argument("mode", choices=("profiles", "status", "check", "run"))
+    parser.add_argument("agent", nargs="?")
     parser.add_argument("--allow-inference", action="store_true")
     parser.add_argument("--message")
     parser.add_argument("--canary", action="store_true")
@@ -169,6 +170,14 @@ def main(argv=None):
         require(not (args.canary and args.message is not None), "PILOT_REQUEST_INVALID")
         require(args.mode == "run" or not (args.canary or args.message is not None
                 or args.allow_inference), "PILOT_REQUEST_INVALID")
+        if args.mode == "profiles":
+            require(args.agent is None, "PILOT_REQUEST_INVALID")
+            print(json.dumps({"status": "PASS", "profiles": [
+                {"runtime": p.runtime, "name": p.name, "path": str(p.path),
+                 "source": p.source, "authentication": "unverified"}
+                for p in discover_profiles()]}, ensure_ascii=True))
+            return 0
+        require(args.agent is not None, "AGENT_UNKNOWN")
         agent = registered(args.agent)
         if args.mode == "status":
             result = {"status": "PASS", **SessionStore(agent).status()}
