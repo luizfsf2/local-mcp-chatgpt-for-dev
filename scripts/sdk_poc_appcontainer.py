@@ -199,7 +199,8 @@ def acl(path, *arguments):
     # Caller supplies only newly created synthetic fixture paths.
     system = strict_path(os.environ["SystemRoot"])
     command = [str(system / "System32" / "icacls.exe"), str(path), *arguments]
-    result = subprocess.run(command, capture_output=True, timeout=15, check=False)
+    result = subprocess.run(command, env=restricted_env(path), capture_output=True,
+                            timeout=15, check=False)
     require(result.returncode == 0, "APP_FIXTURE_ACL_FAILED")
 
 
@@ -263,7 +264,10 @@ def run_appcontainer_probe(run):
     k, a, u = native()
     name = "HerdrPoc." + uuid.uuid4().hex
     checks, observations = {}, {}
+    # Local-only identifier for reconciliation if the supervisor is hard-killed.
+    # A created marker is not a license to delete any other container profile.
     with fresh_profile(k, a, u, name) as (sid, sid_text):
+        (run / "appcontainer-profile-local.txt").write_text(name, encoding="ascii")
         prepare_acl(root, runtime, output, sid_text)
         # Independent listener controls; no external destination.
         with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -314,5 +318,6 @@ def run_appcontainer_probe(run):
             "PASS" if all(checks[m + "_tcp_connect"] == "PASS" for m in ("parent", "child")) else "BLOCKED")
         checks["udp_receiver"] = "FAIL" if observations["udp_payload_received"] else (
             "PASS" if all(checks[m + "_udp_send"] == "PASS" for m in ("parent", "child")) else "BLOCKED")
+    (run / "appcontainer-profile-local.txt").unlink()
     checks["temporary_profile_cleanup"] = "PASS"
     return {"checks": checks, "observations": observations, "job": job}
