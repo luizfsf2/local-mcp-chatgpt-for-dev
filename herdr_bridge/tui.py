@@ -540,7 +540,7 @@ def dedicated_panel(path):
     from .dedicated_profiles import discover_profiles as discover_account_profiles
     from .dedicated_projects import (
         read_config, registry_view, preferred_profile, adopt_project,
-        assert_no_legacy_terminal, registered_project,
+        registered_project,
     )
     from .dedicated_pilot import perform, CANARY, safe_code, run_directory
     from .dedicated_trace import read_trace
@@ -632,7 +632,6 @@ def dedicated_panel(path):
                 if action == "check" and confirm("Validar conta e políticas sem inferência e habilitar SDK se aprovado?\n"
                            "Feche sessões Herdr deste worktree antes. "
                            "Não use o gateway antigo simultaneamente neste projeto."):
-                    assert_no_legacy_terminal(agent, path)
                     result = perform(registered_project(key, "check", path=path), "check")
                     if result["status"] != "PASS" or result["session_blocked"]:
                         show_result(agent, result)
