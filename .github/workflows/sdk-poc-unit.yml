@@ -19,6 +19,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile suite
-        run: python -m compileall -q scripts/sdk_poc.py scripts/sdk_poc_policy.py tests/test_sdk_poc_suite.py
+        run: python -m compileall -q scripts/sdk_poc.py scripts/sdk_poc_policy.py scripts/sdk_poc_isolation.py tests/test_sdk_poc_suite.py
       - name: Deterministic regressions only
         run: python -m unittest discover -s tests -p test_sdk_poc_suite.py -v
