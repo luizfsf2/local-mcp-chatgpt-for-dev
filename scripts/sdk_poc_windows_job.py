@@ -27,7 +27,7 @@ WORKER = r"""
 import subprocess, sys, time
 if sys.stdin.readline().strip() != "HERDR_JOB_GO":
     raise SystemExit(2)
-child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(60)"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
 time.sleep(60)
@@ -141,8 +141,13 @@ def run_job_probe(env, cwd):
         actual = query(kernel, job, JOB_EXTENDED_LIMIT, ExtendedLimits)
         require(limit_flags_valid(actual.BasicLimitInformation.LimitFlags),
                 "JOB_LIMIT_MISMATCH")
+        # Use the base interpreter: the Windows venv redirector may create
+        # another process before the trusted worker reaches its stdin gate.
+        base_python = getattr(sys, "_base_executable", None)
+        require(bool(base_python) and os.path.isabs(base_python)
+                and os.path.isfile(base_python), "BASE_PYTHON_UNKNOWN")
         worker = subprocess.Popen(
-            [sys.executable, "-I", "-c", WORKER], cwd=cwd, env=env,
+            [base_python, "-I", "-S", "-c", WORKER], cwd=cwd, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, text=True, close_fds=True,
         )
