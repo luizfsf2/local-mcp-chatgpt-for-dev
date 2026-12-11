@@ -93,6 +93,30 @@ class PilotTests(unittest.TestCase):
             writer.assert_not_called()
             self.assertFalse(SessionStore(self.agent).status()["has_thread"])
 
+    def test_preflight_diagnostic_sanitizes_missing_sdk(self):
+        from importlib.metadata import PackageNotFoundError
+        with (patch.object(pilot, "registered", return_value=self.agent),
+              patch.object(pilot, "prepare_adapter", side_effect=PackageNotFoundError("private-path")),
+              patch.object(pilot, "open_writer") as writer):
+            result = pilot.perform(self.agent, "check", launch=self.launch_mock)
+            self.assertEqual(result["code"], "ADAPTER_PREFLIGHT:SDK_PACKAGE_MISSING")
+            self.assertFalse(result["session_blocked"])
+            writer.assert_not_called()
+
+    def test_diagnostic_step_preserves_known_policy_and_hides_raw_error(self):
+        from herdr_bridge.dedicated_policy import GateError
+        for exc, expected in (
+            (ModuleNotFoundError("private-path"), "SDK_IMPORT:IMPORT_FAILED"),
+            (PermissionError("private-path"), "SDK_IMPORT:PERMISSION_DENIED"),
+            (TypeError("private-path"), "SDK_IMPORT:TYPEERROR"),
+            (GateError("CHATGPT_ACCOUNT_REQUIRED"), "CHATGPT_ACCOUNT_REQUIRED"),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaises(Exception) as caught:
+                    with adapter.diagnostic_step("SDK_IMPORT"):
+                        raise exc
+                self.assertEqual(str(caught.exception), expected)
+
     def test_preflight_failure_retryable_after_clean_exit(self):
         with (patch.object(pilot, "registered", return_value=self.agent),
               patch.object(pilot, "prepare_adapter", side_effect=RegistryError("GIT_BRANCH_MISMATCH")),
