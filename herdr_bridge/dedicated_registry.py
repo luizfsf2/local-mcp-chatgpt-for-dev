@@ -16,7 +16,7 @@ from typing import Mapping
 
 SDK_VERSION = "0.175.0"
 MAX_REGISTRY_BYTES = 65536
-AGENT_ID = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
+AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,127}\Z")
 OPERATIONS = frozenset({"task", "git_pull", "run_tests"})
 
