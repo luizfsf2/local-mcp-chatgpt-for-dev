@@ -47,7 +47,7 @@ class SessionStore:
                                (self.identity,))
             row = connection.execute("SELECT identity,phase,thread_id,run_id FROM session").fetchone()
             require(row is not None and row[0] == self.identity, "SESSION_IDENTITY_CHANGED")
-            require(row[1] in {"idle", "busy", "blocked"}, "SESSION_STATE_UNKNOWN")
+            require(row[1] in {"idle", "busy", "blocked", "human_reserved", "human_running", "human_closed"}, "SESSION_STATE_UNKNOWN")
             if row[2] is not None:
                 native_id(row[2])
             yield connection, row
@@ -86,3 +86,40 @@ class SessionStore:
             require(row[1] == "busy" and row[3] == run_id, "SESSION_OWNER_MISMATCH")
             db.execute("UPDATE session SET phase=?,run_id=NULL WHERE singleton=1",
                        ("blocked" if blocked else "idle",))
+
+    def reserve_human(self, lease):
+        native_id(lease)
+        with self.transaction() as (db, row):
+            require(row[1] == "idle", "SESSION_NOT_AVAILABLE")
+            require(row[2] is not None, "THREAD_REQUIRED")
+            db.execute("UPDATE session SET phase='human_reserved',run_id=? WHERE singleton=1",
+                       (lease,))
+            return row[2]
+
+    def begin_human(self, lease):
+        native_id(lease)
+        with self.transaction() as (db, row):
+            require(row[1] == "human_reserved" and row[3] == lease
+                    and row[2] is not None, "HUMAN_LEASE_MISMATCH")
+            db.execute("UPDATE session SET phase='human_running' WHERE singleton=1")
+            return row[2]
+
+    def end_human(self, lease):
+        with self.transaction() as (db, row):
+            require(row[1] == "human_running" and row[3] == lease, "HUMAN_LEASE_MISMATCH")
+            db.execute("UPDATE session SET phase='human_closed' WHERE singleton=1")
+
+    def human_reservation(self):
+        with self.transaction() as (_, row):
+            require(row[1] in {"human_reserved", "human_running", "human_closed"},
+                    "HUMAN_LEASE_REQUIRED")
+            native_id(row[3])
+            return row[1], row[3]
+
+    def release_human(self, phase, lease):
+        # A pending launcher may be invalidated, but never release a running
+        # CLI on the basis of an inventory snapshot alone.
+        require(phase in {"human_reserved", "human_closed"}, "HUMAN_CLI_STILL_RUNNING")
+        with self.transaction() as (db, row):
+            require(row[1] == phase and row[3] == lease, "HUMAN_LEASE_MISMATCH")
+            db.execute("UPDATE session SET phase='idle',run_id=NULL WHERE singleton=1")
