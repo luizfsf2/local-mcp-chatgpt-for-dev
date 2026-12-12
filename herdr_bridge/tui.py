@@ -545,6 +545,7 @@ def dedicated_panel(path):
     from .dedicated_pilot import perform, CANARY, safe_code, run_directory
     from .dedicated_trace import read_trace
     from .dedicated_session import SessionStore
+    from .dedicated_handoff import handoff, return_to_sdk
 
     def show_result(agent, result):
         folder = run_directory(agent, result["run_id"])
@@ -643,13 +644,37 @@ def dedicated_panel(path):
                     notice("SDK habilitado neste projeto; o preflight não consumiu inferência.")
                 continue
             state = SessionStore(agent).status()
-            action = choose(key, [
-                ("check", "Validar ambiente sem inferência"),
-                ("run", "Executar canário do piloto"),
-                ("logs", "Ver logs de execução"),
-                ("back", "Voltar"),
-            ], f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}")
-            if action == "check":
+            options = []
+            if state["phase"] == "idle":
+                options.extend([
+                    ("check", "Validar ambiente sem inferência"),
+                    ("run", "Executar canário do piloto"),
+                ])
+                if state["has_thread"]:
+                    options.append(("handoff", "Abrir conversa SDK no Herdr App"))
+            elif state["phase"] in {"human_reserved", "human_closed"}:
+                options.append(("return", "Devolver controle ao SDK"))
+            options.extend([("logs", "Ver logs de execução"), ("back", "Voltar")])
+            action = choose(key, options,
+                            f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}"
+                            + ("\nEncerre o Codex no Herdr App normalmente; "
+                               "não mate o terminal. Reabra o painel para atualizar."
+                               if state["phase"] == "human_running" else ""))
+            if action == "handoff" and confirm(
+                    "Abrir a conversa persistente no Herdr App?\n"
+                    "O SDK ficará reservado ao operador até a devolução. "
+                    "Não inicie outro Codex neste worktree."):
+                result = handoff(registered_project(key, "run", path=path), path=path)
+                notice("Terminal solicitado: " + result["terminal_name"]
+                       + "\nThread: " + result["thread_id"]
+                       + "\nConfirme a conversa no Herdr App. "
+                       "Para devolver, saia do Codex normalmente.")
+            elif action == "return" and confirm(
+                    "Confirmar que a conversa foi encerrada e devolver controle ao SDK?"):
+                return_to_sdk(registered_project(key, "run", path=path), path=path)
+                notice("Controle devolvido ao SDK. Execute a validação ou o canário "
+                       "para confirmar a retomada da thread.")
+            elif action == "check":
                 result = perform(registered_project(key, "check", path=path), "check")
                 show_result(agent, result)
             elif action == "logs":
@@ -658,7 +683,7 @@ def dedicated_panel(path):
                                              "Confirme consumo e autorização de uso."):
                 result = perform(registered_project(key, "run", path=path), "run", CANARY,
                                  allow_inference=True)
-                notice(json.dumps(result, ensure_ascii=False))
+                show_result(agent, result)
         except Exception as exc:
             notice(safe_code(exc), title="Piloto — operação não concluída")
 
