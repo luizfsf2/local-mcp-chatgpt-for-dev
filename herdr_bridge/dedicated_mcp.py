@@ -73,7 +73,12 @@ def task_view(agent, task_id):
         with _lock:
             future = _active.get((agent.agent_id, task_id))
             if future is None or future.done():
-                task["phase"] = "unconfirmed"
+                # Completion can commit between the initial SQLite read and
+                # inspection of the process-local future. Re-read rather
+                # than misclassify a completed task as uncertain.
+                task = SessionStore(agent).remote_task(task_id)
+                if task["phase"] in {"accepted", "running"}:
+                    task["phase"] = "unconfirmed"
     return {"ok": True, "agent_id": agent.agent_id, **task}
 
 
