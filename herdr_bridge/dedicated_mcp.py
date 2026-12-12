@@ -80,10 +80,12 @@ def task_view(agent, task_id):
 def _execute(agent, task_id, instruction):
     store = SessionStore(agent)
     try:
-        if remote_project(agent.agent_id) != agent:
-            store.finish_remote(task_id, phase="failed", code="REMOTE_AGENT_NOT_AUTHORIZED",
-                                stage="preflight", blocked=False)
-            return
+        require(remote_project(agent.agent_id) == agent, "REMOTE_AGENT_NOT_AUTHORIZED")
+    except Exception as exc:
+        store.finish_remote(task_id, phase="failed", code=public_code(exc),
+                            stage="preflight", blocked=False)
+        return
+    try:
         store.start_remote(task_id)
         result = perform(agent, "run", TASK_PREFIX + instruction,
                          allow_inference=True, remote_task_id=task_id)
