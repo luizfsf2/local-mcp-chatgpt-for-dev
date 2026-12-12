@@ -644,7 +644,12 @@ def dedicated_panel(path):
                     notice("SDK habilitado neste projeto; o preflight não consumiu inferência.")
                 continue
             state = SessionStore(agent).status()
+            remote = data["projects"][key]["sdk"].get("remote", False)
             options = []
+            if remote:
+                options.append(("remote_off", "Revogar acesso MCP dedicado"))
+            elif state["phase"] == "idle":
+                options.append(("remote_on", "Autorizar MCP dedicado — piloto experimental"))
             if state["phase"] == "idle":
                 options.extend([
                     ("check", "Validar ambiente sem inferência"),
@@ -657,10 +662,23 @@ def dedicated_panel(path):
             options.extend([("logs", "Ver logs de execução"), ("back", "Voltar")])
             action = choose(key, options,
                             f"Estado: {state['phase']} | Thread registrada: {state['has_thread']}"
+                            + f" | MCP remoto: {'autorizado' if remote else 'desabilitado'}"
                             + ("\nEncerre o Codex no Herdr App normalmente; "
                                "não mate o terminal. Reabra o painel para atualizar."
                                if state["phase"] == "human_running" else ""))
-            if action == "handoff" and confirm(
+            if action in {"remote_on", "remote_off"}:
+                enable = action == "remote_on"
+                question = ("Autorizar tarefas remotas e leitura das respostas deste agente? "
+                            "Piloto somente leitura, sem dados sensíveis. O isolamento de arquivos/rede "
+                            "não foi comprovado. Consome a conta Codex selecionada."
+                            if enable else "Revogar acesso remoto? Tarefas já iniciadas não serão canceladas.")
+                if confirm(question):
+                    import copy
+                    updated = copy.deepcopy(data)
+                    updated["projects"][key]["sdk"]["remote"] = enable
+                    save_if_unchanged(data, updated)
+                    notice("Autorização MCP atualizada. Nenhum servidor ou túnel foi reiniciado.")
+            elif action == "handoff" and confirm(
                     "Abrir a conversa persistente no Herdr App?\n"
                     "O SDK ficará reservado ao operador até a devolução. "
                     "Não inicie outro Codex neste worktree."):
