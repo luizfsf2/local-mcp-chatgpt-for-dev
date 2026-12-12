@@ -83,3 +83,17 @@ class StdioMCPTests(unittest.TestCase):
                             process.wait(timeout=5)
                     thread.join(timeout=2)
                     process.stdout.close()
+
+    def test_operator_probe_default_no_inference(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "config.json"
+            config.write_text('{"projects": {}}', encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "verify_dedicated_mcp.py")],
+                cwd=ROOT, env=dict(os.environ, HERDR_BRIDGE_CONFIG=str(config)),
+                capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(report["authorized_agents"], [])
+            self.assertNotIn("task_id", report)
