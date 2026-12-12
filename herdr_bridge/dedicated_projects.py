@@ -73,8 +73,10 @@ def registry_view(data):
         if "sdk" not in spec:
             continue
         sdk = spec["sdk"]
-        require(isinstance(sdk, dict) and set(sdk) == {"enabled", "branch", "profile"}
-                and type(sdk["enabled"]) is bool, "PILOT_PROJECT_SDK_INVALID")
+        require(isinstance(sdk, dict) and set(sdk) in ({"enabled", "branch", "profile"},
+                                    {"enabled", "branch", "profile", "remote"})
+                and type(sdk["enabled"]) is bool
+                and type(sdk.get("remote", False)) is bool, "PILOT_PROJECT_SDK_INVALID")
         require("codex" in spec.get("agents", ["claude", "codex"]),
                 "PILOT_CODEX_NOT_AUTHORIZED")
         root = project_root(spec)
@@ -96,6 +98,22 @@ def registered_project(name, mode=None, *, path=None):
         agent = registry.agents[name]
         return replace(agent, enabled=True) if mode == "check" else agent
     return registry.resolve(name, "task")
+
+
+def remote_registry(path=None):
+    """Explicit operator opt-in, separate from enabling the local pilot."""
+    data = read_config(config_path() if path is None else path)
+    registry = registry_view(data)
+    return {name: registry.resolve(name, "task")
+            for name, agent in registry.agents.items()
+            if agent.enabled and data["projects"][name]["sdk"].get("remote") is True}
+
+
+def remote_project(name, *, path=None):
+    require(isinstance(name, str) and AGENT_ID.fullmatch(name), "AGENT_UNKNOWN")
+    agents = remote_registry(path)
+    require(name in agents, "REMOTE_AGENT_NOT_AUTHORIZED")
+    return agents[name]
 
 
 def pilot_hc(executable, args, timeout=30):
