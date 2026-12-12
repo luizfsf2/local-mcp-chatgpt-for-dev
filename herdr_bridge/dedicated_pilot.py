@@ -17,7 +17,7 @@ from .dedicated_adapter import (
 )
 from .dedicated_session import SessionStore, identity
 from .dedicated_profiles import discover_profiles
-from .dedicated_projects import registered_project, assert_no_legacy_terminal
+from .dedicated_projects import registered_project, assert_no_legacy_terminal, remote_project
 from .dedicated_supervisor import run_worker
 from .dedicated_trace import trace_file, event, read_trace, exception_facts
 from .dedicated_policy import GateError, exception_code, strict_path
@@ -80,12 +80,16 @@ def worker_entry(argv):
         event("WORKER", "start", has_thread=thread_id is not None)
         request = read_json(folder / "request.json")
         require(isinstance(request, dict) and set(request) == {
-            "identity", "mode", "allow_inference", "message", "herdr_checked"},
+            "identity", "mode", "allow_inference", "message", "herdr_checked", "remote"},
             "PILOT_REQUEST_INVALID")
         require(request["identity"] == identity(agent) and request["mode"] == mode,
                 "PILOT_REQUEST_MISMATCH")
         require(request["allow_inference"] is (mode == "run"), "INFERENCE_OPT_IN_REQUIRED")
         require(request["herdr_checked"] is True, "HERDR_PARENT_CHECK_REQUIRED")
+        require(type(request["remote"]) is bool, "PILOT_REQUEST_INVALID")
+        if request["remote"]:
+            require(mode == "run" and remote_project(agent_id) == agent,
+                    "REMOTE_AGENT_NOT_AUTHORIZED")
         message = request["message"]
         if mode == "run":
             require(isinstance(message, str) and 0 < len(message) <= MAX_PROMPT
@@ -120,7 +124,8 @@ def worker_entry(argv):
         trace.close()
 
 
-def perform(agent, mode, message=None, *, allow_inference=False, launch=run_worker):
+def perform(agent, mode, message=None, *, allow_inference=False, launch=run_worker,
+            remote_task_id=None):
     require(mode in {"check", "run"}, "PILOT_MODE_INVALID")
     require(mode != "run" or allow_inference is True, "INFERENCE_OPT_IN_REQUIRED")
     require(mode != "check" or (message is None and not allow_inference),
@@ -130,9 +135,14 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
                 and len(message) <= MAX_PROMPT, "PROMPT_INVALID")
     require(agent.permits("task"), "OPERATION_NOT_ALLOWED")
     store = SessionStore(agent)
-    run_id = str(uuid.uuid4())
-    folder = run_directory(agent, run_id, create=True)
-    store.claim(run_id)
+    run_id = str(uuid.uuid4()) if remote_task_id is None else native_id(remote_task_id)
+    if remote_task_id is None:
+        folder = run_directory(agent, run_id, create=True)
+        store.claim(run_id)
+    else:
+        require(mode == "run", "PILOT_MODE_INVALID")
+        store.claimed_thread(run_id)
+        folder = run_directory(agent, run_id, create=True)
     blocked = True
     trace = ExitStack()
     try:
@@ -143,6 +153,8 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
         # Check immediately before launch for every operation; failures
         # cannot authorize a worker or leave an uncertain model turn.
         try:
+            if remote_task_id is not None:
+                require(remote_project(agent.agent_id) == agent, "REMOTE_AGENT_NOT_AUTHORIZED")
             with diagnostic_step("HERDR_PREFLIGHT"):
                 assert_no_legacy_terminal(agent)
         except Exception as exc:
@@ -154,7 +166,8 @@ def perform(agent, mode, message=None, *, allow_inference=False, launch=run_work
         event("SUPERVISOR", "start")
         write_json(folder / "request.json", {"identity": identity(agent),
                                              "mode": mode, "allow_inference": allow_inference,
-                                             "message": message, "herdr_checked": True})
+                                             "message": message, "herdr_checked": True,
+                                             "remote": remote_task_id is not None})
         exit_code = launch(agent, run_id, mode)
         event("SUPERVISOR", "exit", returncode=exit_code)
         result = read_json(folder / "result.json")
