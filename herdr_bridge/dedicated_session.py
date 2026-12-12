@@ -50,6 +50,10 @@ class SessionStore:
             require(row[1] in {"idle", "busy", "blocked", "human_reserved", "human_running", "human_closed"}, "SESSION_STATE_UNKNOWN")
             if row[2] is not None:
                 native_id(row[2])
+            connection.execute("""CREATE TABLE IF NOT EXISTS remote_task (
+                task_id TEXT PRIMARY KEY, identity TEXT NOT NULL,
+                prompt_hash TEXT NOT NULL, phase TEXT NOT NULL,
+                code TEXT, stage TEXT, blocked INTEGER)""")
             yield connection, row
             connection.commit()
         except BaseException:
@@ -123,3 +127,49 @@ class SessionStore:
         with self.transaction() as (db, row):
             require(row[1] == phase and row[3] == lease, "HUMAN_LEASE_MISMATCH")
             db.execute("UPDATE session SET phase='idle',run_id=NULL WHERE singleton=1")
+
+    def reserve_remote(self, task_id, prompt_hash):
+        native_id(task_id)
+        with self.transaction() as (db, row):
+            existing = db.execute(
+                "SELECT identity,prompt_hash FROM remote_task WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if existing:
+                require(existing == (self.identity, prompt_hash), "TASK_ID_CONFLICT")
+                return False
+            require(row[1] == "idle", "SESSION_NOT_AVAILABLE")
+            db.execute("INSERT INTO remote_task VALUES (?,?,?,'accepted',NULL,NULL,NULL)",
+                       (task_id, self.identity, prompt_hash))
+            db.execute("UPDATE session SET phase='busy',run_id=? WHERE singleton=1", (task_id,))
+            return True
+
+    def remote_task(self, task_id):
+        native_id(task_id)
+        with self.transaction() as (db, _):
+            row = db.execute(
+                "SELECT phase,code,stage,blocked FROM remote_task WHERE task_id=? AND identity=?",
+                (task_id, self.identity)).fetchone()
+            require(row is not None, "TASK_UNKNOWN")
+            return {"task_id": task_id, "phase": row[0], "code": row[1],
+                    "stage": row[2], "session_blocked": None if row[3] is None else bool(row[3])}
+
+    def start_remote(self, task_id):
+        with self.transaction() as (db, row):
+            require(row[1] == "busy" and row[3] == task_id, "SESSION_OWNER_MISMATCH")
+            changed = db.execute("UPDATE remote_task SET phase='running' "
+                                 "WHERE task_id=? AND identity=? AND phase='accepted'",
+                                 (task_id, self.identity)).rowcount
+            require(changed == 1, "TASK_STATE_UNKNOWN")
+
+    def finish_remote(self, task_id, *, phase, code, stage, blocked):
+        require(phase in {"completed", "failed", "unknown"}, "TASK_STATE_UNKNOWN")
+        with self.transaction() as (db, row):
+            # A normal perform releases its claim only after reaping the worker.
+            # An exception before or during perform must preserve uncertain ownership.
+            if row[1] == "busy" and row[3] == task_id:
+                db.execute("UPDATE session SET phase=?,run_id=NULL WHERE singleton=1",
+                           ("blocked" if blocked else "idle",))
+            changed = db.execute("UPDATE remote_task SET phase=?,code=?,stage=?,blocked=? "
+                                 "WHERE task_id=? AND identity=? AND phase IN ('accepted','running')",
+                                 (phase, code, stage, int(blocked), task_id, self.identity)).rowcount
+            require(changed == 1, "TASK_STATE_UNKNOWN")
