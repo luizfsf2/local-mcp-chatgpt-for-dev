@@ -122,6 +122,22 @@ class ProjectTests(unittest.TestCase):
         self.save(updated)
         self.assertTrue(projects.registered_project("herdr_phase", "run", path=self.path).enabled)
 
+    def test_remote_opt_in_is_independent_and_revocable(self):
+        data = self.adopt()
+        sdk = data["projects"]["herdr_phase"]["sdk"]
+        self.save(data)
+        self.assertEqual(projects.remote_registry(self.path), {})
+        sdk["enabled"] = True
+        self.save(data)
+        self.assertEqual(projects.remote_registry(self.path), {})
+        sdk["remote"] = True
+        self.save(data)
+        self.assertEqual(set(projects.remote_registry(self.path)), {"herdr_phase"})
+        sdk["remote"] = False
+        self.save(data)
+        with self.assertRaisesRegex(RegistryError, "REMOTE_AGENT_NOT_AUTHORIZED"):
+            projects.remote_project("herdr_phase", path=self.path)
+
     def test_existing_artifacts_not_adopted(self):
         target = projects.artifacts_root("herdr_phase")
         target.mkdir(parents=True)
