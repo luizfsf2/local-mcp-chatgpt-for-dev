@@ -1,8 +1,8 @@
 """Handoff tests using synthetic local state, no model, Herdr or credentials."""
 import json
-import os
 from pathlib import Path
 import tempfile
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
@@ -35,6 +35,7 @@ class HumanHandoffTests(unittest.TestCase):
         fake_os = SimpleNamespace(name="nt", environ={})
         for patcher in (
             patch.object(handoff, "os", fake_os),
+            patch.object(handoff, "sys", SimpleNamespace(executable=str(Path(sys.executable).resolve()))),
             patch.object(handoff, "registered_project", return_value=self.agent),
             patch.object(handoff, "assert_no_legacy_terminal"),
         ):
