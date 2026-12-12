@@ -74,6 +74,14 @@ class NativePilotIntegration(unittest.TestCase):
             rpc.close()
         self.assertEqual(config_path.read_bytes(), original)
 
+    def test_pinned_cli_supports_resume_with_policy_overrides(self):
+        _, codex = adapter.resolve_binaries()
+        help_text = adapter.fixed_command(
+            codex, [*adapter.override_arguments(), "resume", "--help"], self.cwd, self.env)
+        self.assertIn("SESSION_ID", help_text.upper())
+        self.assertIn("--last", help_text)
+        # Help only: no login, new thread or inference.
+
     def test_native_launcher_with_real_worker_bootstrap(self):
         # No authorized registry entry exists: worker_entry must return 1,
         # after importing the actual production modules in a native job.
