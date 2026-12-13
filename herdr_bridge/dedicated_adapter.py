@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tomllib
 import time
 import uuid
@@ -49,6 +50,17 @@ def diagnostic_step(step):
             category = "SDK_PACKAGE_MISSING"
         elif isinstance(exc, ImportError):
             category = "IMPORT_FAILED"
+            if step == "SDK_IMPORT":
+                module = getattr(exc, "name", None) or ""
+                if isinstance(exc, ModuleNotFoundError):
+                    reason = ("SDK_MODULE_MISSING" if module == "openai_codex"
+                              else "SDK_SUBMODULE_MISSING" if module.startswith("openai_codex.")
+                              else "DEPENDENCY_MODULE_MISSING")
+                elif "dll load failed" in str(exc).lower():
+                    reason = "DLL_LOAD_FAILED"
+                else:
+                    reason = "IMPORT_SYMBOL_OR_INITIALIZATION_FAILED"
+                event(step, "inspect", reason=reason)
         elif isinstance(exc, tomllib.TOMLDecodeError):
             category = "INVALID_TOML"
         elif isinstance(exc, subprocess.TimeoutExpired):
@@ -193,6 +205,14 @@ def dump(value):
 def prepare_adapter(agent, thread_id=None):
     """Read-only preflight; no writer or model turn acquired."""
     with diagnostic_step("SDK_IMPORT"):
+        try:
+            sdk_version = metadata.version("openai-codex")
+        except metadata.PackageNotFoundError:
+            sdk_version = None
+        event("SDK_IMPORT_ENV", "inspect", venv=sys.prefix != sys.base_prefix,
+              expected_venv=Path(sys.prefix) == REPOSITORY / ".venv",
+              sdk_distribution_present=sdk_version is not None,
+              sdk_version_matches=sdk_version == VERSION)
         from openai_codex import CodexConfig
         from openai_codex.client import CodexClient
         from openai_codex.generated.v2_all import ConfigReadResponse
