@@ -38,7 +38,7 @@ class FakeClient:
         if name == "read_artifact":
             if args["artifact_id"] != "response":
                 return {"ok": False, "code": "ARTIFACT_UNKNOWN"}
-            return {"ok": True, "eof": True, "content": self.response}
+            return {"ok": True, "eof": True, "response_text": self.response}
         raise AssertionError(name)
 
 
