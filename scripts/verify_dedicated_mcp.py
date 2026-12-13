@@ -173,7 +173,7 @@ def probe(client, agent_id=None, live=False, task_id=None, *, pause=time.sleep):
             "ARTIFACT_CONTRACT_MISMATCH")
     chunk = checked(client.tool("read_artifact", agent_id=agent_id, task_id=task_id,
                                 artifact_id="response", offset=0, limit=16000))
-    require(chunk.get("eof") is True and chunk.get("content", "").strip() == MARKER,
+    require(chunk.get("eof") is True and chunk.get("response_text", "").strip() == MARKER,
             "CANARY_RESPONSE_MISMATCH")
     denied = client.tool("read_artifact", agent_id=agent_id, task_id=task_id,
                          artifact_id="../config.json")
