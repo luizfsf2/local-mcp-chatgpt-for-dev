@@ -173,6 +173,8 @@ def read_artifact(agent_id, task_id, artifact_id, offset=0, limit=MAX_CHUNK):
     content = _response(agent, task_id)
     require(offset <= len(content), "ARTIFACT_RANGE_INVALID")
     end = min(offset + limit, len(content))
+    # Avoid the MCP protocol envelope name "content" inside a tool result;
+    # some remote adapters interpret it as protocol content blocks.
     return {"ok": True, "task_id": task_id, "artifact_id": artifact_id,
-            "content": content[offset:end], "next_offset": end,
+            "response_text": content[offset:end], "next_offset": end,
             "eof": end == len(content)}
