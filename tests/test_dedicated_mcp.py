@@ -92,8 +92,9 @@ class RemoteTests(unittest.TestCase):
                          "response")
         first = service.read_artifact("pilot", self.task, "response", 0, 8)
         last = service.read_artifact("pilot", self.task, "response", first["next_offset"])
-        self.assertEqual(first["content"] + last["content"], "approved-response")
+        self.assertEqual(first["response_text"] + last["response_text"], "approved-response")
         self.assertTrue(last["eof"])
+        self.assertNotIn("content", first)  # Reserved by some MCP response adapters.
 
     def test_remote_agent_views_have_no_local_paths_or_thread(self):
         result = service.list_agents()["agents"][0]
