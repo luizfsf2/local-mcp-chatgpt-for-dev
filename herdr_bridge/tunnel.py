@@ -43,18 +43,35 @@ def tunnel_env(root, source):
     return env
 
 
-def tunnel_command(root, python):
+def tunnel_command(root, python, prefix=None):
     client = root / "tunnel-client" / "bin" / "tunnel-client.exe"
     server = root / "dedicated_server.py"
-    expected = root / ".venv" / "Scripts" / "python.exe"
-    if python.absolute() != expected.absolute() or not expected.is_file():
-        raise StartupError("Use uv run --extra pilot herdr-tunnel na .venv do projeto.")
+    venv = root / ".venv"
+    expected = venv / "Scripts" / "python.exe"
+    if not expected.is_file():
+        raise StartupError(f"Python da .venv não encontrado: {expected}")
+    prefix = Path(sys.prefix) if prefix is None else Path(prefix)
+    try:
+        # Windows may report a different textual spelling of the same path.
+        # Check filesystem identity, not string equality. Never select an
+        # unrelated virtual environment, even if its SDK is installed.
+        valid = prefix.samefile(venv) and python.samefile(expected)
+    except OSError:
+        valid = False
+    if not valid:
+        raise StartupError(
+            f"Ambiente virtual diferente do projeto.\n"
+            f"Esperado: {expected}\n"
+            f"Python atual: {python}\n"
+            f"Ambiente atual: {prefix}\n"
+            "Verifique UV_PROJECT_ENVIRONMENT e execute uv run --extra pilot "
+            "python -m herdr_bridge.tunnel na raiz do projeto.")
     if not client.is_file():
         raise StartupError("tunnel-client/bin/tunnel-client.exe não encontrado.")
     if not server.is_file():
         raise StartupError("dedicated_server.py não encontrado.")
     # The Go client's command parser treats backslashes as escapes.
-    mcp_command = f'"{python.as_posix()}" "{server.as_posix()}"'
+    mcp_command = f'"{expected.as_posix()}" "{server.as_posix()}"'
     return [str(client), "run", "--profile", PROFILE, "--mcp.command", mcp_command]
 
 
