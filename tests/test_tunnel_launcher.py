@@ -48,14 +48,19 @@ class TunnelTests(unittest.TestCase):
         for path in (python, client, server):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        self.assertEqual(tunnel.tunnel_command(root, python),
+        self.assertEqual(tunnel.tunnel_command(root, python, root / ".venv"),
                          [str(client), "run", "--profile", "herdr-bridge",
                           "--mcp.command", f'"{python.as_posix()}" "{server.as_posix()}"'])
         with self.assertRaises(tunnel.StartupError):
-            tunnel.tunnel_command(root, root / "other.exe")
+            tunnel.tunnel_command(root, root / "other.exe", root / ".venv")
+        alias = root / ".." / root.name / ".venv"
+        self.assertEqual(tunnel.tunnel_command(root, alias / "Scripts" / "python.exe", alias),
+                         tunnel.tunnel_command(root, python, root / ".venv"))
+        with self.assertRaisesRegex(tunnel.StartupError, "Ambiente virtual diferente"):
+            tunnel.tunnel_command(root, python, root)
         client.unlink()
         with self.assertRaises(tunnel.StartupError):
-            tunnel.tunnel_command(root, python)
+            tunnel.tunnel_command(root, python, root / ".venv")
 
     def test_missing_sdk_fails_before_start(self):
         with patch.object(tunnel.metadata, "version", side_effect=tunnel.metadata.PackageNotFoundError):
