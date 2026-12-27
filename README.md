@@ -228,6 +228,25 @@ tunnel-client run --profile herdr-bridge
 
 O Secure MCP Tunnel tem **limite padrão de 120 s por requisição**. Por isso o MCP retorna rapidamente após `send_message` e oferece `wait_session` com limite de 15 s. Não confunda aceitar a mensagem com concluir a tarefa.
 
+### Iniciar o MCP dedicado no Windows (piloto)
+
+Com o perfil `herdr-bridge` existente e o executável oficial compilado em
+`tunnel-client/bin/tunnel-client.exe`, mantenha `CONTROL_PLANE_API_KEY` no
+arquivo `.env` da raiz (ignorado pelo Git). Não publique o valor da chave.
+
+A partir da raiz do projeto, use:
+
+```powershell
+uv run --extra pilot herdr-tunnel
+```
+
+O launcher usa o Python da `.venv`, verifica o SDK fixado no `pyproject.toml`
+e inicia `dedicated_server.py` com o perfil existente. Carrega apenas a chave
+necessária do `.env` local; uma variável de ambiente já definida tem prioridade.
+Não executa o conteúdo do arquivo, não imprime a chave e não altera o YAML.
+Não é necessário compilar novamente o cliente Go. Encerre a instância anterior
+do túnel antes de iniciar a nova.
+
 ## 6. Exemplo de uso no ChatGPT
 
 > Use Herdr Agent Bridge. Liste meus projetos e sessões autorizadas. No projeto `harness`, localize o Claude Code. Leia a tela antes de qualquer comando. Peça uma revisão **sem alterações** do último commit, não autorize prompts de permissão e me diga quando ele sinalizar conclusão. Se o estado for unknown, informe que não há confirmação estruturada.
