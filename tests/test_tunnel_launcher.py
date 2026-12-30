@@ -42,25 +42,27 @@ class TunnelTests(unittest.TestCase):
 
     def test_fixed_command_and_forward_slashes(self):
         root = self.root / "project with spaces"
-        python = root / ".venv" / "Scripts" / "python.exe"
         client = root / "tunnel-client" / "bin" / "tunnel-client.exe"
         server = root / "dedicated_server.py"
-        for path in (python, client, server):
+        for path in (client, server):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        self.assertEqual(tunnel.tunnel_command(root, python, root / ".venv"),
-                         [str(client), "run", "--profile", "herdr-bridge",
-                          "--mcp.command", f'"{python.as_posix()}" "{server.as_posix()}"'])
+        # Both in-project and external custom environments are supported.
+        for environment in (root / "custom-env", self.root / "external env"):
+            with self.subTest(environment=environment):
+                python = environment / "Scripts" / "python.exe"
+                python.parent.mkdir(parents=True, exist_ok=True)
+                python.touch()
+                self.assertEqual(tunnel.tunnel_command(root, python),
+                                 [str(client), "run", "--profile", "herdr-bridge",
+                                  "--mcp.command", f'"{python.as_posix()}" "{server.as_posix()}"'])
+        with self.assertRaisesRegex(tunnel.StartupError, "Interpretador Python atual inválido"):
+            tunnel.tunnel_command(root, root / "missing.exe")
         with self.assertRaises(tunnel.StartupError):
-            tunnel.tunnel_command(root, root / "other.exe", root / ".venv")
-        alias = root / ".." / root.name / ".venv"
-        self.assertEqual(tunnel.tunnel_command(root, alias / "Scripts" / "python.exe", alias),
-                         tunnel.tunnel_command(root, python, root / ".venv"))
-        with self.assertRaisesRegex(tunnel.StartupError, "Ambiente virtual diferente"):
-            tunnel.tunnel_command(root, python, root)
+            tunnel.tunnel_command(root, Path("python.exe"))
         client.unlink()
         with self.assertRaises(tunnel.StartupError):
-            tunnel.tunnel_command(root, python, root / ".venv")
+            tunnel.tunnel_command(root, python)
 
     def test_missing_sdk_fails_before_start(self):
         with patch.object(tunnel.metadata, "version", side_effect=tunnel.metadata.PackageNotFoundError):
