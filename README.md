@@ -240,8 +240,10 @@ A partir da raiz do projeto, use:
 uv run --extra pilot herdr-tunnel
 ```
 
-O launcher usa o Python da `.venv`, verifica o SDK fixado no `pyproject.toml`
-e inicia `dedicated_server.py` com o perfil existente. Carrega apenas a chave
+O launcher usa o interpretador do ambiente virtual selecionado pelo `uv`
+(`sys.executable`), inclusive quando `UV_PROJECT_ENVIRONMENT` aponta para outro
+local. Verifica o SDK fixado no `pyproject.toml` e inicia `dedicated_server.py`
+com o perfil existente, sem exigir um diretório chamado `.venv`. Carrega apenas a chave
 necessária do `.env` local; uma variável de ambiente já definida tem prioridade.
 Não executa o conteúdo do arquivo, não imprime a chave e não altera o YAML.
 Não é necessário compilar novamente o cliente Go. Encerre a instância anterior
