@@ -210,7 +210,6 @@ def prepare_adapter(agent, thread_id=None):
         except metadata.PackageNotFoundError:
             sdk_version = None
         event("SDK_IMPORT_ENV", "inspect", venv=sys.prefix != sys.base_prefix,
-              expected_venv=Path(sys.prefix) == REPOSITORY / ".venv",
               sdk_distribution_present=sdk_version is not None,
               sdk_version_matches=sdk_version == VERSION)
         from openai_codex import CodexConfig
